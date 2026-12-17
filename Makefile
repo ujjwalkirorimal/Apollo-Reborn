@@ -67,6 +67,9 @@ KSCRASH_FILES := \
 # scrollViewShouldScrollToTop: and tab-reselect hooks are outermost: ScrollToTop
 # returns NO without %orig when it runs its own jump, which would skip ending
 # the landing hold.
+# ApolloInsetCardLists.xm must stay after ipad/ApolloPaneContent.xm so its ASTableView
+# constrainedSizeForNodeAtIndexPath: hook is outermost: PaneContent subtracts the safe
+# area from the width it gets, and a card's width already excludes it.
 ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloClasses.m \
     $(SRC_DIR)/ApolloFoundationModels.swift \
@@ -76,6 +79,10 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloDevvitPosts.xm \
     $(SRC_DIR)/ApolloWhatsNew.xm \
     $(SRC_DIR)/ApolloWhatsNewHalloween.m \
+    $(SRC_DIR)/ApolloWhatsNewSnow.m \
+    $(SRC_DIR)/ApolloWhatsNewChristmas.m \
+    $(SRC_DIR)/ApolloSnow.m \
+    $(SRC_DIR)/ApolloHolidaySnow.xm \
     $(WHATS_NEW_GEN_M) \
     $(SRC_DIR)/Tweak.xm \
     $(SRC_DIR)/ApolloCommon.m \
@@ -92,11 +99,17 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloDuoRailCore.m \
     $(SRC_DIR)/ApolloDuoNavigationGestures.m \
     $(SRC_DIR)/ApolloDuoSplitDivider.m \
+    $(SRC_DIR)/ApolloDuoFeedRail.m \
+    $(SRC_DIR)/ApolloDuoPostContent.m \
     $(SRC_DIR)/ApolloDuoRail.xm \
     $(SRC_DIR)/ApolloDuoSubsChrome.m \
     $(SRC_DIR)/ApolloDuoSubsChromeHooks.xm \
     $(SRC_DIR)/ApolloProfilePagination.xm \
     $(SRC_DIR)/ApolloListEmptyState.xm \
+    $(SRC_DIR)/ApolloGatedSubreddit.m \
+    $(SRC_DIR)/ApolloShowHiddenPosts.m \
+    $(SRC_DIR)/ApolloShowHiddenPostsHooks.xm \
+    $(SRC_DIR)/ApolloShowHiddenPostsSettings.xm \
     $(SRC_DIR)/ApolloEmptyFeedNextPage.xm \
     $(SRC_DIR)/ApolloPasscodeLockPrompt.xm \
     $(SRC_DIR)/ApolloWebTextDecoding.m \
@@ -115,15 +128,19 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/settings/ApolloAutomaticBackup.m \
     $(SRC_DIR)/settings/ApolloAutomaticBackupViewController.m \
     $(SRC_DIR)/settings/ApolloKeylessRouteStatusViewController.m \
+    $(SRC_DIR)/settings/ApolloHoustonSettingsViewController.m \
     $(SRC_DIR)/settings/ApolloLocalBackupsViewController.m \
     $(SRC_DIR)/settings/ApolloBackupActionsCell.m \
     $(SRC_DIR)/settings/ApolloThanksToViewController.m \
     $(SRC_DIR)/settings/ApolloBuyUsACoffeeViewController.m \
+    $(SRC_DIR)/settings/ApolloRedditTrackingViewController.m \
     $(SRC_DIR)/settings/ApolloWallpaperViewerViewController.m \
     $(SRC_DIR)/settings/ApolloWallpapersViewController.m \
     $(SRC_DIR)/settings/ApolloReportViewController.m \
     $(SRC_DIR)/settings/ApolloSettingsRouter.m \
     $(SRC_DIR)/settings/ApolloSettingsSearch.m \
+    $(SRC_DIR)/settings/ApolloNewSettingsModel.m \
+    $(SRC_DIR)/settings/ApolloNewSettings.m \
     $(SRC_DIR)/ApolloToast.m \
     $(SRC_DIR)/ApolloRedditMediaUpload.m \
     $(SRC_DIR)/ApolloUploadOriginalGIF.m \
@@ -162,6 +179,7 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloSubredditHeaders.xm \
     $(SRC_DIR)/ApolloSubredditHighlights.xm \
     $(SRC_DIR)/ApolloGalleryFeed.m \
+    $(SRC_DIR)/ApolloGalleryFilters.xm \
     $(SRC_DIR)/ApolloGallerySource.xm \
     $(SRC_DIR)/ApolloGalleryImageLoader.m \
     $(SRC_DIR)/ApolloGalleryMediaActions.m \
@@ -175,11 +193,14 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloSaveAllMediaMenus.xm \
     $(SRC_DIR)/ApolloGIFSaveActivity.xm \
     $(SRC_DIR)/ApolloShareMediaHandoff.xm \
+    $(SRC_DIR)/ApolloShareSheetPopoverAnchor.xm \
     $(SRC_DIR)/ApolloMediaDownloadActions.xm \
     $(SRC_DIR)/ApolloImageActions.m \
     $(SRC_DIR)/ApolloLinkedAlbumPostControls.xm \
     $(SRC_DIR)/ApolloFeedAlbumMenus.xm \
     $(SRC_DIR)/ApolloGalleryMenu.xm \
+    $(SRC_DIR)/ApolloForYouFeedModel.m \
+    $(SRC_DIR)/ApolloForYouFeed.xm \
     $(SRC_DIR)/ApolloGalleryOrientation.xm \
     $(SRC_DIR)/ApolloBannedProfile.xm \
     $(SRC_DIR)/ApolloImageUploadHost.xm \
@@ -187,6 +208,10 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloPhotoPostComposerScrollFix.xm \
     $(SRC_DIR)/ApolloMarkdownToolbarGif.xm \
     $(SRC_DIR)/ApolloComposerToolbarTint.xm \
+    $(SRC_DIR)/ApolloComposerGlassToolbar.xm \
+    $(SRC_DIR)/ApolloComposerLayout.xm \
+    $(SRC_DIR)/ApolloComposerMentionGuard.xm \
+    $(SRC_DIR)/ApolloPostComposerStyle.xm \
     $(SRC_DIR)/ApolloMarkdownBodyCleanup.xm \
     $(SRC_DIR)/ApolloGiphyClient.m \
     $(SRC_DIR)/GiphyPickerViewController.m \
@@ -218,6 +243,7 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloPostedCommentInsert.xm \
     $(SRC_DIR)/ApolloLoadMoreComments.xm \
     $(SRC_DIR)/ApolloCommentSubmitFailure.xm \
+    $(SRC_DIR)/ApolloPostSubmitFailure.xm \
     $(SRC_DIR)/ApolloLiveCommentsFollow.xm \
     $(SRC_DIR)/ApolloCommentNavigationModel.m \
     $(SRC_DIR)/ApolloCommentNavigator.xm \
@@ -225,6 +251,7 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/settings/ApolloSettingsGeneralTable.xm \
     $(SRC_DIR)/settings/ApolloSettingsNativeInjections.xm \
     $(SRC_DIR)/ApolloPerPostCommentSort.xm \
+    $(SRC_DIR)/ApolloStickiedMarkRead.xm \
     $(SRC_DIR)/ApolloURLOpenCommentSort.xm \
     $(SRC_DIR)/ApolloLiquidGlass.xm \
     $(SRC_DIR)/ApolloFrameRate.m \
@@ -232,6 +259,7 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloNavigationTitlePresentation.xm \
     $(SRC_DIR)/ApolloTabBarTitles.xm \
     $(SRC_DIR)/ApolloTabBarStyle.xm \
+    $(SRC_DIR)/ApolloHolidayTabIcons.xm \
     $(SRC_DIR)/ApolloScrollEdgePopFix.xm \
     $(SRC_DIR)/ApolloInterruptibleNavTransition.xm \
     $(SRC_DIR)/ApolloSystemBackSwipeGuard.xm \
@@ -260,6 +288,7 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ipad/ApolloPaneFocus.m \
     $(SRC_DIR)/ipad/ApolloPaneMenus.xm \
     $(SRC_DIR)/ipad/ApolloPaneContent.xm \
+    $(SRC_DIR)/ApolloInsetCardLists.xm \
     $(SRC_DIR)/ipad/ApolloPaneColumnHostViewController.m \
     $(SRC_DIR)/ipad/ApolloPaneRouting.m \
     $(SRC_DIR)/ipad/ApolloPaneForwardHistory.m \
@@ -298,6 +327,9 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloActionMenu.xm \
     $(SRC_DIR)/ApolloActionMenuLayout.m \
     $(SRC_DIR)/ApolloHostedVideo.m \
+    $(SRC_DIR)/ApolloRedditVideoPlaylist.m \
+    $(SRC_DIR)/ApolloRedditVideoPlaylistProtocol.xm \
+    $(SRC_DIR)/ApolloHouston.xm \
     $(SRC_DIR)/ApolloRedgifsTokenRefresh.m \
     $(SRC_DIR)/ApolloSportsClipResolver.m \
     $(SRC_DIR)/ApolloSportsClips.xm \
@@ -406,8 +438,12 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloWebAuthViewController.m \
     $(SRC_DIR)/ApolloWebAuthPopupViewController.m \
     $(SRC_DIR)/ApolloWebJSON.m \
+    $(SRC_DIR)/ApolloRedditTokenMint.m \
     $(SRC_DIR)/ApolloReduceRateLimiting.m \
+    $(SRC_DIR)/ApolloAccountSuspension.m \
+    $(SRC_DIR)/ApolloSuspensionBanner.m \
     $(SRC_DIR)/ApolloWebJSONWriteRepair.m \
+    $(SRC_DIR)/ApolloWebJSONFriends.m \
     $(SRC_DIR)/ApolloWebJSONRoutes.m \
     $(SRC_DIR)/ApolloWebJSONRouteUpdates.m \
     $(SRC_DIR)/ApolloWebJSONIdentity.xm \
@@ -423,6 +459,7 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloSimDebugTap.xm \
     $(SRC_DIR)/ApolloManualSignInViewController.m \
     $(SRC_DIR)/ApolloAccountCredentials.m \
+    $(SRC_DIR)/ApolloRedditTracking.m \
     $(SRC_DIR)/ApolloAccountSubscriptions.m \
     $(SRC_DIR)/ApolloPerAccountFavorites.m \
     $(SRC_DIR)/ApolloFavoritesSorting.m \
@@ -449,6 +486,9 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/settings/TranslationSettingsViewController.m \
     $(SRC_DIR)/settings/SavedCategoriesViewController.m \
     $(SRC_DIR)/TagFiltersViewController.m \
+    $(SRC_DIR)/ApolloTagFilterStore.m \
+    $(SRC_DIR)/ApolloFilterAddPrompt.m \
+    $(SRC_DIR)/ApolloFilterText.m \
     $(SRC_DIR)/ApolloPostFilterStore.m \
     $(SRC_DIR)/ApolloPostFilters.xm \
     $(SRC_DIR)/ApolloFiltersBlocksInject.xm \
@@ -535,6 +575,18 @@ ifeq ($(APOLLO_THEME_RE),1)
 ApolloReborn_FILES += $(SRC_DIR)/ApolloThemeRE.xm
 ApolloReborn_CFLAGS += -DAPOLLO_THEME_RE=1
 endif
+
+# Houston (modules/Houston submodule): the Swift library src/ApolloHouston.xm
+# uses to answer API-Key-Free accounts' /api/info.json from the GraphQL API.
+# Its sources compile into the tweak. To build against another Houston
+# checkout without bumping the submodule, set HOUSTON_DIR, e.g.
+#   HOUSTON_DIR=../Houston scripts/run-in-sim.sh
+HOUSTON_DIR ?= modules/Houston
+HOUSTON_SOURCES := $(shell find $(HOUSTON_DIR)/Sources/Houston -name '*.swift' 2>/dev/null | sort)
+ifeq ($(HOUSTON_SOURCES),)
+$(error No Houston sources in $(HOUSTON_DIR)/Sources/Houston; run git submodule update --init --recursive)
+endif
+ApolloReborn_FILES += $(HOUSTON_SOURCES)
 
 # Simulator/dev builds (APOLLO_SIM_BUILD=1; see scripts/run-in-sim.sh) trim the
 # device-only pieces so the tweak links and loads against the iOS simulator SDK:

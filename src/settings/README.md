@@ -5,7 +5,7 @@ Everything settings-related lives here. Two distinct layers — pick the right o
 | You're changing… | Use | Never |
 |---|---|---|
 | A **tweak-owned** screen (Apollo Reborn root, Deleted Comments, Translation, …) | `ApolloSettingsForm` — declare rows in `-buildForm` | Hand-roll `numberOfRows`/`cellForRow` switches or index arithmetic |
-| Apollo's **native** Settings > General screen (a Eureka form we don't own) | `ApolloSettingsGeneralTable` — register a hide matcher or row injection in your `%ctor` | `%hook` that screen's table delegate/dataSource methods (two remappers desync index spaces — the PR #570 bug class) |
+| Apollo's **native** Settings > General screen, or its General > Mark Read / Hiding Posts sub-screen (Eureka forms we don't own) | `ApolloSettingsGeneralTable` — register a hide matcher or row injection in your `%ctor`; Mark Read / Hiding Posts hides rows at runtime, so it only takes an appended row (`ApolloNativeSettingsAppendRow`) or an appended section (`ApolloNativeSettingsAppendSection`) | `%hook` that screen's table delegate/dataSource methods (two remappers desync index spaces — the PR #570 bug class) |
 
 The ••• menus' item order/visibility (Interface → Action Menus) is modelled in `src/ApolloActionMenuLayout.{h,m}` and applied by that same action-menu owner — a new tweak row only needs a catalogue entry there (keyed by its spec identifier) to become reorderable/hideable; a native row is catalogued by its Action kind.
 
@@ -18,6 +18,13 @@ Other native screens have their own single owners: the Settings root and About i
 3. **Default + load** — register the default in `Tweak.xm`'s `registerDefaults` dictionary and read it into the global in the same `%ctor` block as its neighbors. Prefer `@YES` there over inverted-key tricks for default-on.
 4. **Row** — add an `ApolloSettingsRow` to the right screen's `-buildForm`. For a plain toggle that's 5 lines (see any converted screen). Conditional row? Set `.visible` and call `[self visibilityDidChange]` from whatever toggle drives it — never compute indices.
 5. **Consume** — read the `s*` global from your feature module.
+6. **New dot** — list a brand-new row in `ApolloNewSettingsListed()` (`ApolloNewSettings.m`) under `// Next release`, as the row titles tapped from Settings: `[ApolloNewSetting settingAtPath:@[@"Apollo Reborn", @"iPhone Duo", @"Landscape Layout"]]`. Pass `available:` when the row only shows on some devices or builds.
+
+### New-setting dots
+
+A listed setting gets a dot in the leading margin of its own row and of every row leading to it, until its row is tapped once (the row itself, its switch or its menu). The dots are matched by row title, so a listed path must use the rows' exact titles. They work on the tweak's form screens, the Settings root, General and its Mark Read / Hiding Posts sub-screen, Appearance, and Filters & Blocks. A screen titled differently from the row that opens it needs an entry in `ApolloNewSettingsScreenRows()`. Only brand-new rows are listed, not settings that changed or were fixed. `available:` can follow other settings (the row only shows with another switch on); a form's `-visibilityDidChange` redraws the dots. A new install counts every listed setting as seen; an update shows them all. The release skill relabels the `// Next release` group and drops groups two releases old.
+
+To try it in the simulator, pass paths separated by `;` through `SIMCTL_CHILD_APOLLO_NEW_SETTINGS` (sim builds only). A launch without it prunes the seen list, so every passed path shows again on the next launch that has it. Host test: `tests/run_new_settings_tests.sh`.
 
 **Launch-time exception:** `UDKeyLiquidGlassEnabled` is registered and latched in
 `ApolloCommon.m`’s `+load`, before UIKit selects its design and before Logos
@@ -79,7 +86,7 @@ Full API docs in `ApolloSettingsForm.h`. The load-bearing rules:
 - **Adding or removing rows while the list is scrolled** (an edit on this screen): wrap the rebuild in `performUpdateKeepingVisibleRowsInPlace:`. The same restore moves the list after a reload or batch update whenever the top edge of the screen is inside a section footer; this puts the rows that were on screen back where they were.
 - **Theming is automatic** via the `ApolloSettingsTableViewController` base (accent walk in `willDisplayCell`); don't hand-tint.
 - **Typography follows Apollo's Appearance setting** through `ApolloSettingsFont` and the shared base controller. Use semantic text styles for custom labels. When measuring custom attributed footers, use `ApolloSettingsFont(style, self.traitCollection)` for both measurement and rendering. `ApolloCustomTextSize` is **one-based** (1 = Extra Small, 4 = Large, 7 = XXX Large); verify against native rows rather than assuming Swift case indices are persisted raw values. Primary text uses Apollo's palette, including the softer gray in Pure Black mode.
-- **Classic row spacing**: standard rows and title-only hub navigation rows use `ApolloSettingsClassicRowHeight`, matching Apollo's native 44pt minimum while measuring wrapped/larger text. UIKit's automatic sizing otherwise gives some plain navigation rows a 52pt minimum. Real subtitles and custom layouts retain automatic sizing; explicit `row.height` blocks remain authoritative. Liquid Glass retains its existing sizing.
+- **Classic row spacing**: standard rows and title-only hub navigation rows use `ApolloSettingsClassicRowHeight`, matching Apollo's native rows at every text size (UIKit's standard row height for the system size, 44pt at Large, held at its XXX Large height at the accessibility sizes unless Apollo's own text is that large, or about two line heights when Apollo's Text Size slider is larger) while measuring wrapped text. UIKit's automatic sizing otherwise gives some plain navigation rows a 52pt minimum. Real subtitles and custom layouts retain automatic sizing; explicit `row.height` blocks remain authoritative. Liquid Glass retains its existing sizing.
 - **Testing**: no automated tests. When touching conditional rows, manually exercise the full flag matrix in the sim (`scripts/run-in-sim.sh`) with the section ON SCREEN while toggling — the insert/delete path, not just relaunch.
 
 ## Native Settings > General (Eureka) facts

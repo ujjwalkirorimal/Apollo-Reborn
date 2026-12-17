@@ -1,9 +1,32 @@
 #import <UIKit/UIKit.h>
 __BEGIN_DECLS
 void ApolloDuoSplitScheduleUpdate(void);
+/// A link tapped in `view` is about to go through Apollo's URL router; if it
+/// opens from a split's detail page, the page it opens is pushed on top of it.
+void ApolloDuoSplitNoteLinkSource(UIView *view);
+/// The feed sidebar setting changed; Posts lays it out again.
+void ApolloDuoSplitFeedSidebarChanged(void);
 BOOL ApolloDuoSplitIsResizing(void);
+/// A drag is moving the Posts columns; a cancelled one puts the old widths back.
+BOOL ApolloDuoSplitIsColumnDragging(void);
+/// The thread open beside the Posts feed page `feedPage` (its top page; one a
+/// Back drag holds behind the feed counts), or nil.
+UIViewController *ApolloDuoSplitThreadBesideFeed(UIViewController *feedPage);
+/// `page`, open in the Posts thread pane, sits beside the feed column showing `layer`.
+BOOL ApolloDuoSplitThreadBesideFeedLayer(UIViewController *page, CALayer *layer);
 BOOL ApolloDuoSplitIsUnfolded(void);
 BOOL ApolloDuoRequiresSubredditEnhancements(void);
+/// Post & Comments: the comments row a post's left column shows instead (its
+/// media row), folded to nothing, and its cell hidden while it is.
+BOOL ApolloDuoPostSplitHidesRow(UITableView *table, NSIndexPath *path);
+void ApolloDuoPostSplitDisplayCell(UITableView *table, UITableViewCell *cell, NSIndexPath *path);
+/// YES (and pauses its video if anything started it) for a folded media row's
+/// RichMediaHeaderCellNode or its RichMediaNode: it takes no visibility events
+/// or unpause-all resumes while the left column plays the post.
+BOOL ApolloDuoPostSplitSilencesHeader(id node);
+/// A link post's CommentsHeaderCellNode leaves out its link card while the
+/// left column shows the page. Safe off the main thread.
+BOOL ApolloDuoPostSplitDropsLinkCard(id headerCellNode);
 BOOL ApolloDuoSplitIsUnfoldedPortrait(void);
 /// The window size the Duo layout follows: while a field is edited, a
 /// height-only change keeps the size from before it.
@@ -11,6 +34,12 @@ CGSize ApolloDuoLayoutSize(CGSize liveSize);
 /// Apollo shares the opened display with a window stacked above or below it
 /// (Picture in Picture or another app on top): full width, but under 600pt tall.
 BOOL ApolloDuoSplitIsShortPane(void);
+/// Whether `table` is the subreddit list in the drawer that opens beside the
+/// feed rail. The rail already holds the feed shortcuts and the favorites, so
+/// the list leaves those rows out there.
+BOOL ApolloDuoSplitListOmitsRailRows(UITableView *table);
+/// The subreddit list reloaded; the feed rail rereads which shortcuts it has.
+void ApolloDuoSplitSubredditListDidReload(UITableView *table);
 /// The Original/Focused feed layout applies: unfolded, or a short pane.
 BOOL ApolloDuoSplitShowsFeedLayout(void);
 CGFloat ApolloDuoSplitTransitionContentWidth(UIView *view, CGFloat trailingInset);

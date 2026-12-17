@@ -1,13 +1,16 @@
-// Fullscreen media keeps native aspect-fit, zoom, and pan behavior while
-// excluding the presenting page's trailing tab rail from its fit calculation.
+// Duo feed and comments media sizing. The fullscreen viewer's fit lives in
+// ApolloMedia.xm.
 #import <UIKit/UIKit.h>
 #import "ApolloDuoCompatibility.h"
 #import "ApolloMediaHinge.h"
 #import "ApolloDuoRail.h"
 #import "ApolloDuoSplitView.h"
+#import "ApolloDuoPostContent.h"
+#import "ApolloDevvitPosts.h"
 #import "ApolloTextureDecls.h"
 #import "ApolloState.h"
 #import "ApolloCommon.h"
+#import "ApolloClasses.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <math.h>
@@ -123,6 +126,7 @@ static NSNumber *ApolloDuoMediaCurrentHeight(id node) {
 }
 
 static void ApolloDuoMediaRefreshAfterGeometryChange(UITableView *table);
+NSString *const ApolloDuoFeedGeometryDidChangeNotification = @"ApolloDuoFeedGeometryDidChangeNotification";
 
 static UIViewController *ApolloDuoMediaTableController(UITableView *table) {
     for (UIResponder *responder = table; responder; responder = responder.nextResponder) {
@@ -249,8 +253,26 @@ static BOOL ApolloDuoMediaUpdateViewport(UITableView *table) {
         geometry.columnWidth = columnWidth;
         objc_setAssociatedObject(node, &kApolloDuoFeedGeometryKey, geometry, OBJC_ASSOCIATION_RETAIN);
     }
-    if (changed) ApolloDuoMediaRefreshAfterGeometryChange(table);
+    if (changed) {
+        ApolloDuoMediaRefreshAfterGeometryChange(table);
+        [NSNotificationCenter.defaultCenter postNotificationName:ApolloDuoFeedGeometryDidChangeNotification object:table];
+    }
     return changed;
+}
+
+// Reports a cell's new size through Texture's container path: the table
+// re-measures the node, sets its frame and requeries the row height in one
+// pass. setNeedsLayout alone waits for the node's own layout pass; when a
+// row-height query measures it first, the row grows but the node keeps its old
+// frame and its content is cut off at that height. Does nothing when no table
+// hosts the cell.
+static void ApolloDuoMediaRelayoutHostedCell(ASDisplayNode *cell) {
+    SEL interactionDelegate = @selector(interactionDelegate);
+    SEL invalidateSize = @selector(_rootNodeDidInvalidateSize);
+    if (![cell respondsToSelector:interactionDelegate] || ![cell respondsToSelector:invalidateSize]) return;
+    id container = ((id (*)(id, SEL))objc_msgSend)(cell, interactionDelegate);
+    if (!ApolloClassASTableView || ![container isKindOfClass:ApolloClassASTableView]) return;
+    ((void (*)(id, SEL))objc_msgSend)(cell, invalidateSize);
 }
 
 static void ApolloDuoMediaInvalidateChangedCells(UITableView *table) {
@@ -267,11 +289,14 @@ static void ApolloDuoMediaInvalidateChangedCells(UITableView *table) {
         if (objc_getAssociatedObject(cell, &kApolloDuoFeedGeometryKey) == geometry
             && (!rich || (measuredHeight && fabs(measuredHeight.doubleValue - geometry.height) <= 0.5))) continue;
         // A parent/child may hold a valid Texture layout for the same width.
-        // Invalidate it through ASCellNode's native size-update transaction.
+        // setNeedsLayout reapplies the cell's layout even when only the column
+        // moves and the size stays the same; the container path resizes the
+        // cell and its row when the size changes.
         ASDisplayNode *album = ApolloDuoMediaObjectIvar(rich, "albumThumbnailsNode");
         [album invalidateCalculatedLayout];
         [rich invalidateCalculatedLayout];
         [cell setNeedsLayout];
+        ApolloDuoMediaRelayoutHostedCell(cell);
     }
 }
 
@@ -380,6 +405,34 @@ static id ApolloDuoMediaLimitSpec(id element, NSArray *mediaNodes, NSArray *text
     return element;
 }
 
+// A layout element that is `node` itself, or wraps nothing else (an inset or
+// wrapper around it).
+static BOOL ApolloDuoSpecHoldsOnly(id element, id node) {
+    if (element == node) return YES;
+    if (!ApolloDuoMediaIsSpec(element)) return NO;
+    NSArray *children = [(ASLayoutSpec *)element children];
+    return children.count == 1 && ApolloDuoSpecHoldsOnly(children.firstObject, node);
+}
+
+// `spec` with `node` (and any wrapper holding only it) taken out of its stack.
+// Texture's automatic subnode management then removes the node until a later
+// layout includes it again.
+static id ApolloDuoSpecLeavingOut(id spec, id node) {
+    if (!ApolloDuoMediaIsSpec(spec)) return spec;
+    NSArray *children = [(ASLayoutSpec *)spec children];
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:children.count];
+    BOOL dropped = NO;
+    for (id child in children) {
+        if (ApolloDuoSpecHoldsOnly(child, node)) {
+            dropped = YES;
+            continue;
+        }
+        [kept addObject:ApolloDuoSpecLeavingOut(child, node)];
+    }
+    if (dropped) [(ASLayoutSpec *)spec setChildren:kept];
+    return spec;
+}
+
 static ASLayoutSpec *ApolloDuoFeedColumn(id child, CGFloat width) {
     // Size a transient wrapper rather than persisting dimensions on a native
     // node. Closing/folding or opening comments can then restore native layout.
@@ -437,14 +490,34 @@ static ApolloDuoFeedGeometry *ApolloDuoCommentsPrepareCell(id cell, struct Apoll
     return ApolloDuoFeedPrepareCell(cell, range);
 }
 
+// The Focused column within `availableWidth`: its width, the spare space
+// either side of it, and how far it moves off center toward its target.
+static BOOL ApolloDuoFeedColumnPlacement(ApolloDuoFeedGeometry *geometry, CGFloat availableWidth,
+                                         CGFloat *columnWidth, CGFloat *margin, CGFloat *offset) {
+    if (geometry.layout != 2 || !isfinite(availableWidth) || availableWidth <= 0.0) return NO;
+    *columnWidth = MIN(availableWidth, geometry.columnWidth);
+    *margin = MAX(0.0, (availableWidth - *columnWidth) * 0.5);
+    *offset = MIN(*margin, MAX(-*margin, geometry.centerOffset));
+    return YES;
+}
+
+BOOL ApolloDuoFeedFocusedColumn(UITableView *table, CGFloat availableWidth, CGFloat *leading, CGFloat *width) {
+    id node = ApolloSendObject(table, @selector(tableNode));
+    ApolloDuoFeedGeometry *geometry = node ? objc_getAssociatedObject(node, &kApolloDuoFeedGeometryKey) : nil;
+    CGFloat columnWidth = 0.0, margin = 0.0, offset = 0.0;
+    if (!geometry || geometry.comments
+        || !ApolloDuoFeedColumnPlacement(geometry, availableWidth, &columnWidth, &margin, &offset)) return NO;
+    if (leading) *leading = margin + offset;
+    if (width) *width = columnWidth;
+    return YES;
+}
+
 static id ApolloDuoFeedLayoutSpec(id spec, CGFloat availableWidth, ApolloDuoFeedGeometry *geometry) {
-    if (!spec || geometry.layout != 2 || !isfinite(availableWidth) || availableWidth <= 0.0) return spec;
+    CGFloat columnWidth = 0.0, margin = 0.0, offset = 0.0;
+    if (!spec || !ApolloDuoFeedColumnPlacement(geometry, availableWidth, &columnWidth, &margin, &offset)) return spec;
     // Wrap either native post style wholesale: compact keeps its thumbnail,
     // title, metadata, vote controls, and gestures in their original hierarchy.
-    CGFloat columnWidth = MIN(availableWidth, geometry.columnWidth);
     id column = ApolloDuoFeedColumn(spec, columnWidth);
-    CGFloat margin = MAX(0.0, (availableWidth - columnWidth) * 0.5);
-    CGFloat offset = MIN(margin, MAX(-margin, geometry.centerOffset));
     if (fabs(offset) <= 0.5) return ApolloDuoMediaCentered(column);
     // Consume only the spare space around the card. If the pane is too narrow
     // to reach its target center, clamp at its edge instead of entering the rail.
@@ -515,7 +588,45 @@ static id ApolloDuoFeedLayoutSpec(id spec, CGFloat availableWidth, ApolloDuoFeed
 - (id)layoutSpecThatFits:(struct ApolloTextureSizeRange)range {
     CGFloat availableWidth = range.max.width;
     ApolloDuoFeedGeometry *geometry = ApolloDuoCommentsPrepareCell(self, &range);
-    return ApolloDuoFeedLayoutSpec(%orig(range), availableWidth, geometry);
+    id spec = %orig(range);
+    // Post & Comments shows a link post's page, a text post's text, a poll, the
+    // card of the post a crosspost or a link to Reddit shares, or an
+    // interactive post's widget beside its comments. The header keeps its
+    // title, details and actions but leaves the rest out and hands it to the
+    // column, which shows what it needs (a page needs no link card, and the
+    // live widget stands in for the text when it shows). A poll goes over on
+    // its own, like the widget, so it fits beside the comments; the post's
+    // text stays here.
+    if (ApolloDuoPostSplitDropsLinkCard(self)) {
+        NSMutableArray *pieces = [NSMutableArray arrayWithCapacity:4];
+        id widget = ApolloDevvitCommentsHeaderWidgetHost(self);
+        id poll = widget ? nil : ApolloDuoMediaObjectIvar(self, "pollNode");
+        if (widget) {
+            [pieces addObject:widget];
+            id card = ApolloDuoMediaObjectIvar(self, "linkButtonNode");
+            if (card) spec = ApolloDuoSpecLeavingOut(spec, card);
+        } else if (poll) {
+            [pieces addObject:poll];
+        } else {
+            static const char *const kPieces[] = {"bodyNode", "crosspostNode", "linkButtonNode"};
+            for (size_t i = 0; i < sizeof(kPieces) / sizeof(kPieces[0]); i++) {
+                id piece = ApolloDuoMediaObjectIvar(self, kPieces[i]);
+                if (piece) [pieces addObject:piece];
+            }
+        }
+        for (id piece in pieces) spec = ApolloDuoSpecLeavingOut(spec, piece);
+        ApolloDuoPostContentOfferBody(self, ApolloDuoMediaObjectIvar(self, "link"), pieces);
+    }
+    return ApolloDuoFeedLayoutSpec(spec, availableWidth, geometry);
+}
+%end
+
+// A poll option Apollo rebuilt in the Post & Comments column draws as soon as it
+// has laid out (ApolloDuoPostContentDrawNewNode).
+%hook _TtC6Apollo14PollOptionNode
+- (void)layoutDidFinish {
+    %orig;
+    ApolloDuoPostContentDrawNewNode(self);
 }
 %end
 
@@ -603,32 +714,6 @@ static id ApolloDuoFeedLayoutSpec(id spec, CGFloat availableWidth, ApolloDuoFeed
         return ApolloDuoMediaLimitSpec(spec, @[], @[], height, range.max.width);
     }
     return spec && narrowed ? ApolloDuoMediaCentered(spec) : spec;
-}
-%end
-
-// Native SMScrollView::_setMinimumZoomScaleToFit subtracts safeAreaInsets
-// from its viewport before fitting (Apollo 1.15.11, 0x100042e08). On Duo the
-// fullscreen viewer inherits the presenting tab controller's trailing rail
-// inset, although the rail is not part of the viewer. The transition uses the
-// full bounds, then this native fit shrinks even a square image by 84pt.
-// Correct the geometry read at its source. Keep native aspect-fit, zoom and
-// pan behavior; tall images should not be forcibly cropped to fill the width.
-%hook SMScrollView
-- (UIEdgeInsets)safeAreaInsets {
-    UIEdgeInsets insets = %orig;
-    if (ApolloDuoCurrentMode() == ApolloDuoModePhone) return insets;
-    Class viewerClass = NSClassFromString(@"_TtC6Apollo21MediaViewerController");
-    BOOL fullscreenImage = [(id)((UIScrollView *)self).delegate isKindOfClass:viewerClass];
-    if (!fullscreenImage) {
-        for (UIResponder *next = ((UIView *)self).nextResponder; next; next = next.nextResponder) {
-            if ([next isKindOfClass:viewerClass]) { fullscreenImage = YES; break; }
-        }
-    }
-    if (fullscreenImage) {
-        insets.left = 0.0;
-        insets.right = 0.0;
-    }
-    return insets;
 }
 %end
 

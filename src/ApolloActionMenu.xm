@@ -198,6 +198,19 @@ static BOOL ApolloActionMenuControllerIsModeratorOnly(id controller) {
 }
 
 static char kApolloActionMenuControllerContextKey;
+static char kApolloActionMenuControllerOwnerKey;
+static __weak UIViewController *sApolloActionMenuArmedOwner = nil;
+
+void ApolloActionMenuArmOwner(UIViewController *owner) {
+    if (!NSThread.isMainThread) return;
+    sApolloActionMenuArmedOwner = owner;
+}
+
+UIViewController *ApolloActionMenuOwnerForController(id controller) {
+    if (!controller) return nil;
+    ApolloActionMenuCaptureContextForController(controller);
+    return [(NSHashTable *)objc_getAssociatedObject(controller, &kApolloActionMenuControllerOwnerKey) anyObject];
+}
 
 void ApolloActionMenuCaptureContextForController(id controller) {
     if (![controller isKindOfClass:ApolloClassActionController]) return;
@@ -218,6 +231,14 @@ void ApolloActionMenuCaptureContextForController(id controller) {
         return;
     }
     objc_setAssociatedObject(controller, &kApolloActionMenuControllerContextKey, context, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    UIViewController *owner = sApolloActionMenuArmedOwner;
+    if (owner) {
+        // Weak, so an open sheet never keeps its feed alive.
+        NSHashTable *holder = [NSHashTable weakObjectsHashTable];
+        [holder addObject:owner];
+        objc_setAssociatedObject(controller, &kApolloActionMenuControllerOwnerKey, holder, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        sApolloActionMenuArmedOwner = nil;
+    }
 }
 
 NSString *ApolloActionMenuContextForController(id controller) {
@@ -426,6 +447,7 @@ static BOOL ApolloActionMenuApplyNativeLayout(id controller, ApolloActionMenuCon
 
 @interface ApolloActionMenuSlotState : NSObject
 @property (nonatomic, copy) NSArray<ApolloActionMenuSpec *> *specs; // matched, ordered
+@property (nonatomic, copy) NSArray<ApolloActionMenuSpec *> *nativeRowObservers;
 // Which ••• menu this sheet is (ApolloActionMenuLayout.h), nil when it was not
 // opened from one of the customisable entry points.
 @property (nonatomic, copy) ApolloActionMenuContext context;
@@ -571,10 +593,15 @@ static ApolloActionMenuSlotState *ApolloActionMenuSlotsForController(id controll
         }
     }
     NSMutableArray<ApolloActionMenuSpec *> *matched = [NSMutableArray array];
+    NSMutableArray<ApolloActionMenuSpec *> *nativeRowObservers = nil;
     for (ApolloActionMenuSpec *spec in sApolloActionMenuRegistry) {
         BOOL specMatches = NO;
         @try {
             specMatches = spec.matches(controller, menuTitle);
+            if (spec.nativeRowSelected && (specMatches || (spec.observesNativeRows && spec.observesNativeRows(controller, menuTitle)))) {
+                if (!nativeRowObservers) nativeRowObservers = [NSMutableArray array];
+                [nativeRowObservers addObject:spec];
+            }
         } @catch (NSException *exception) {
             ApolloLogError(@"[ActionMenu] spec '%@' matches: threw %@", spec.identifier, exception);
         }
@@ -610,6 +637,7 @@ static ApolloActionMenuSlotState *ApolloActionMenuSlotsForController(id controll
 
     state = [ApolloActionMenuSlotState new];
     state.specs = matched;
+    state.nativeRowObservers = nativeRowObservers;
     state.context = context;
     objc_setAssociatedObject(controller, kApolloActionMenuSlotStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (matched.count > 0) {
@@ -640,6 +668,13 @@ static ApolloActionMenuSlotState *ApolloActionMenuSlotsForController(id controll
 
 void ApolloActionMenuPrepareController(id actionController, NSString *menuTitleHint) {
     (void)ApolloActionMenuSlotsForController(actionController, menuTitleHint);
+}
+
+BOOL ApolloActionMenuHidesNativeCheckmarks(id actionController) {
+    for (ApolloActionMenuSpec *spec in ApolloActionMenuSlotsForController(actionController, nil).nativeRowObservers) {
+        if (spec.hidesNativeCheckmarks && spec.hidesNativeCheckmarks(actionController)) return YES;
+    }
+    return NO;
 }
 
 void ApolloActionMenuPrepareControllerForDirectAction(id actionController) {
@@ -679,6 +714,10 @@ static UIView *ApolloActionMenuFirstSubviewOfClass(UIView *root, Class cls, BOOL
 @property (nonatomic, strong) UIImageView *apolloIconView;
 @property (nonatomic, assign) CGRect apolloTitleFrame;
 @property (nonatomic, assign) CGRect apolloIconFrame;
+// Shown on a row that is the sheet's current choice, where Apollo puts its own.
+@property (nonatomic, strong) UIImageView *apolloCheckmarkView;
+// Apollo's checkmark size, with its gap to the trailing edge as the x origin.
+@property (nonatomic, assign) CGRect apolloCheckmarkFrame;
 @end
 
 @implementation ApolloActionMenuRowCell
@@ -696,6 +735,11 @@ static UIView *ApolloActionMenuFirstSubviewOfClass(UIView *root, Class cls, BOOL
 
         _apolloTitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         [self.contentView addSubview:_apolloTitleLabel];
+
+        _apolloCheckmarkView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _apolloCheckmarkView.contentMode = UIViewContentModeCenter;
+        _apolloCheckmarkView.hidden = YES;
+        [self.contentView addSubview:_apolloCheckmarkView];
     }
     return self;
 }
@@ -731,11 +775,26 @@ static UIView *ApolloActionMenuFirstSubviewOfClass(UIView *root, Class cls, BOOL
         self.apolloIconView.hidden = YES;
     }
 
+    // Apollo's own checkmark column when row 0 showed where it is, else the
+    // trailing edge at the image's own size.
+    CGFloat trailing = 16.0;
+    if (!self.apolloCheckmarkView.hidden) {
+        CGSize size = self.apolloCheckmarkView.image.size;
+        CGRect donor = self.apolloCheckmarkFrame;
+        CGRect checkFrame = CGRectIsEmpty(donor)
+            ? CGRectMake(bounds.size.width - 16.0 - size.width, 0, size.width, size.height)
+            : CGRectMake(bounds.size.width - CGRectGetMinX(donor) - CGRectGetWidth(donor), 0,
+                         CGRectGetWidth(donor), CGRectGetHeight(donor));
+        checkFrame.origin.y = round((bounds.size.height - CGRectGetHeight(checkFrame)) / 2.0);
+        self.apolloCheckmarkView.frame = checkFrame;
+        trailing = bounds.size.width - CGRectGetMinX(checkFrame) + 8.0;
+    }
+
     CGFloat titleLeft = CGRectIsEmpty(self.apolloTitleFrame) ? 16.0 : CGRectGetMinX(self.apolloTitleFrame);
     CGFloat titleHeight = CGRectIsEmpty(self.apolloTitleFrame) ? 22.0 : CGRectGetHeight(self.apolloTitleFrame);
     self.apolloTitleLabel.frame = CGRectMake(titleLeft,
                                              (bounds.size.height - titleHeight) / 2.0,
-                                             MAX(0.0, bounds.size.width - titleLeft - 16.0),
+                                             MAX(0.0, bounds.size.width - titleLeft - trailing),
                                              titleHeight);
 }
 
@@ -756,6 +815,9 @@ static UIView *ApolloActionMenuFirstSubviewOfClass(UIView *root, Class cls, BOOL
 // View row (or any injected row) was built. So the ONLY safe capture point is
 // the table's own natural, non-reentrant ask for row 0 itself — see the
 // cellForRowAtIndexPath: hook below, which calls this only from that ask.
+static char kApolloActionMenuDonorCheckmarkImageKey;
+static char kApolloActionMenuDonorCheckmarkFrameKey;
+
 static UITableViewCell *ApolloActionMenuCaptureDonorSnapshot(UITableViewCell *realRow0Cell) {
     if (![realRow0Cell isKindOfClass:[UITableViewCell class]]) return nil;
     [realRow0Cell layoutIfNeeded];
@@ -778,6 +840,22 @@ static UITableViewCell *ApolloActionMenuCaptureDonorSnapshot(UITableViewCell *re
         snapshotIcon.tintColor = icon.tintColor;
         [snapshot.contentView addSubview:snapshotIcon];
     }
+    // Apollo's checkmark (present on every row, shown on the current choice),
+    // so an injected current-choice row can draw the same one in the same place.
+    UIImageView *checkmark = ApolloReadObjectIvar(realRow0Cell, "checkmark");
+    if ([checkmark isKindOfClass:[UIImageView class]] && checkmark.image) {
+        objc_setAssociatedObject(snapshot, &kApolloActionMenuDonorCheckmarkImageKey, checkmark.image,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (checkmark.bounds.size.width > 1.0) {
+            // Kept as its size and its gap to the trailing edge: row 0 can be
+            // captured before the sheet gives its cells their final width.
+            CGRect frame = [checkmark convertRect:checkmark.bounds toView:realRow0Cell.contentView];
+            CGRect inset = CGRectMake(CGRectGetWidth(realRow0Cell.contentView.bounds) - CGRectGetMaxX(frame), 0,
+                                      CGRectGetWidth(frame), CGRectGetHeight(frame));
+            objc_setAssociatedObject(snapshot, &kApolloActionMenuDonorCheckmarkFrameKey, [NSValue valueWithCGRect:inset],
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     return snapshot;
 }
 
@@ -785,7 +863,8 @@ static UITableViewCell *ApolloActionMenuCaptureDonorSnapshot(UITableViewCell *re
 // that action: a leading Moderator row is green, and must not turn unrelated
 // injected actions green as well.
 static void ApolloActionMenuConfigureRowCell(ApolloActionMenuRowCell *cell, NSString *title,
-                                             UIImage *image, UITableViewCell *donor, ApolloActionMenuSpec *spec) {
+                                             UIImage *image, UITableViewCell *donor, ApolloActionMenuSpec *spec,
+                                             BOOL checked) {
     UIFont *titleFont = nil;
     NSTextAlignment alignment = NSTextAlignmentLeft;
     CGRect titleFrame = CGRectZero;
@@ -818,6 +897,21 @@ static void ApolloActionMenuConfigureRowCell(ApolloActionMenuRowCell *cell, NSSt
     cell.apolloTitleFrame = titleFrame;
     cell.apolloIconFrame = iconFrame;
     cell.accessibilityLabel = title;
+
+    UIImage *checkImage = objc_getAssociatedObject(donor, &kApolloActionMenuDonorCheckmarkImageKey);
+    if (!checkImage) {
+        UIImageSymbolConfiguration *config =
+            [UIImageSymbolConfiguration configurationWithPointSize:cell.apolloTitleLabel.font.pointSize
+                                                            weight:UIImageSymbolWeightSemibold];
+        checkImage = [UIImage systemImageNamed:@"checkmark" withConfiguration:config];
+    }
+    NSValue *checkFrame = objc_getAssociatedObject(donor, &kApolloActionMenuDonorCheckmarkFrameKey);
+    cell.apolloCheckmarkView.image = checked ? checkImage : nil;
+    cell.apolloCheckmarkView.tintColor = tint;
+    cell.apolloCheckmarkView.hidden = !checked;
+    cell.apolloCheckmarkFrame = checkFrame ? checkFrame.CGRectValue : CGRectZero;
+    cell.accessibilityTraits = checked ? (cell.accessibilityTraits | UIAccessibilityTraitSelected)
+                                       : (cell.accessibilityTraits & ~UIAccessibilityTraitSelected);
     [cell setNeedsLayout];
 }
 
@@ -1290,6 +1384,13 @@ static void ApolloActionMenuInstallWillSelect(void) {
         if (state.specs.count > 0 && indexPath.row == 0) {
             state.donorSnapshot = ApolloActionMenuCaptureDonorSnapshot(cell);
         }
+        // A tweak-owned choice (For You) is current, so Apollo's own isn't.
+        // After the snapshot, which records the checkmark's image and place.
+        if (indexPath.section == 0 && ApolloActionMenuHidesNativeCheckmarks(self)) {
+            UIView *checkmark = ApolloReadObjectIvar(cell, "checkmark");
+            if ([checkmark isKindOfClass:[UIView class]]) checkmark.hidden = YES;
+            cell.accessibilityTraits &= ~UIAccessibilityTraitSelected;
+        }
         return cell;
     }
 
@@ -1329,7 +1430,8 @@ static void ApolloActionMenuInstallWillSelect(void) {
 
     ApolloActionMenuRowCell *cell = [[ApolloActionMenuRowCell alloc] initWithStyle:UITableViewCellStyleDefault
                                                                     reuseIdentifier:spec.identifier];
-    ApolloActionMenuConfigureRowCell(cell, title, image, donor, spec);
+    BOOL checked = spec.checked ? spec.checked(self) : NO;
+    ApolloActionMenuConfigureRowCell(cell, title, image, donor, spec, checked);
     return cell;
 }
 
@@ -1353,6 +1455,14 @@ static void ApolloActionMenuInstallWillSelect(void) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     ApolloActionMenuSpec *spec = ApolloActionMenuSpecAtIndexPath(self, indexPath);
     if (!spec) {
+        if (indexPath && indexPath.section == 0) {
+            uint16_t kind = ApolloActionMenuNativeKindAtRow(self, indexPath.row);
+            if (kind != UINT16_MAX) {
+                for (ApolloActionMenuSpec *observer in ApolloActionMenuSlotsForController(self, nil).nativeRowObservers) {
+                    observer.nativeRowSelected(self, kind);
+                }
+            }
+        }
         // Keep the Logos directive on its own line. Logos 2.4.1 consumes the
         // remainder of a line containing %orig, which previously dropped the
         // return and closing brace from generated Objective-C++.

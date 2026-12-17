@@ -128,9 +128,18 @@ typedef NS_ENUM(NSInteger, ApolloActionMenuPlacement) {
 // path has no equivalent escape hatch — the shared row cell covers it).
 @property (nonatomic, copy, nullable) void (^buildElement)(id actionController, NSMutableArray<UIMenuElement *> *children);
 
-// Legacy replacement rows only (ApolloActionMenuSetLegacyReplacementRows): YES
-// shows Apollo's own checkmark on the row, for sheets that pick one value.
+// Legacy path: YES shows Apollo's own checkmark on the row, for sheets that pick
+// one value. Applies to replacement rows (ApolloActionMenuSetLegacyReplacementRows)
+// and injected rows.
 @property (nonatomic, copy, nullable) BOOL (^checked)(id actionController);
+
+// Called before Apollo handles a native row in a matched sheet. Both classic
+// and glass dispatch here. Use observesNativeRows to observe an additional
+// sheet without injecting a row into it.
+@property (nonatomic, copy, nullable) void (^nativeRowSelected)(id actionController, uint16_t kind);
+@property (nonatomic, copy, nullable) BOOL (^observesNativeRows)(id actionController, NSString *menuTitle);
+// A tweak-owned choice can take precedence over Apollo's current choice.
+@property (nonatomic, copy, nullable) BOOL (^hidesNativeCheckmarks)(id actionController);
 
 @end
 
@@ -162,11 +171,18 @@ void ApolloActionMenuCaptureContextForController(id actionController);
 // The exact captured tap context for a controller. Feature specs can constrain
 // themselves to one menu without another tap hook or title heuristics.
 NSString *_Nullable ApolloActionMenuContextForController(id actionController);
+// Called by a tap entry point next to its context arm/disarm: the view
+// controller whose ••• is building a sheet, or nil to clear it.
+void ApolloActionMenuArmOwner(UIViewController *_Nullable owner);
+// The view controller whose ••• opened this sheet, held weakly; nil when its
+// entry point arms no owner (only the feed nav-bar ••• does).
+UIViewController *_Nullable ApolloActionMenuOwnerForController(id actionController);
 // From the handlers of a ••• sheet's Moderator row: arm the moderator context
 // that row opens (post's or comment's) for the sheet about to follow.
 void ApolloActionMenuArmModeratorFollowUp(id actionController);
 
 void ApolloActionMenuPrepareController(id actionController, NSString *_Nullable menuTitleHint);
+BOOL ApolloActionMenuHidesNativeCheckmarks(id actionController);
 
 void ApolloActionMenuPrepareControllerForDirectAction(id actionController);
 

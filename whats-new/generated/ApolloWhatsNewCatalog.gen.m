@@ -25,6 +25,8 @@ static const ApolloWhatsNewReleaseEntry kWhatsNewReleases[] = {
     { "4.0.0", "What's New in Apollo Reborn" },
     { "4.0.1", "What's New in Apollo Reborn" },
     { "4.1.0", "What's New in Apollo Reborn" },
+    { "4.2.0", "What's New in Apollo Reborn" },
+    { "4.2.1", "What's New in Apollo Reborn" },
 };
 
 static const ApolloWhatsNewItemEntry kWhatsNewItems[] = {
@@ -106,6 +108,20 @@ static const ApolloWhatsNewItemEntry kWhatsNewItems[] = {
     { "4.1.0", "rectangle.split.2x1", "iPhone Duo, Smoother", "Swipes follow your finger, the split's divider drags, and half-folded videos get tabletop controls." },
     { "4.1.0", "textformat.abc", "American or British Spelling", "Reborn's screens now default to American spelling, with a setting to switch the whole app to British." },
     { "4.1.0", "wrench.and.screwdriver.fill", "Fixes Across the App", "API-Key-Free feeds and More Replies load again, camera-roll GIFs post animated, and crashes are fixed." },
+    { "4.2.0", "sparkles", "For You on Home", "Pick For You in Home's sort menu to see the posts Reddit picks for you, in Apollo's own cards." },
+    { "4.2.0", "square.and.pencil", "A New Composer", "On Liquid Glass, every formatting option sits in one glass strip, and replies get a cleaner rounded layout." },
+    { "4.2.0", "photo.on.rectangle.angled", "GIF Galleries in the Feed", "Galleries with GIFs swipe and play right in the feed, and tall photos and videos now fill the screen." },
+    { "4.2.0", "network", "API-Key-Free, Steadier", "Try GraphQL (Beta) for subreddits and threads; posts get past captchas, and flair and friends work again." },
+    { "4.2.0", "sidebar.left", "iPhone Duo Feed Sidebar", "Keep your feeds and favorites beside Posts in landscape. Turn it on in Apollo Reborn \342\206\222 iPhone Duo." },
+    { "4.2.0", "hand.raised.fill", "More Private by Default", "Apollo no longer ties your accounts together with a device ID or Reddit's visitor cookies." },
+    { "4.2.0", "list.bullet.indent", "Menus That Nest", "On Liquid Glass, follow-up choices like Top's time ranges open in place instead of a new menu." },
+    { "4.2.0", "wrench.and.screwdriver.fill", "Fixes Across the App", "Reddit videos play again, the iPhone Duo got over a dozen fixes, and launch and image crashes are gone." },
+    { "4.2.1", "square.stack.3d.up.fill", "Two Builds, Same Sources", "Two builds replace six. On iOS 26 and later, turn off Liquid Glass in Interface \342\206\222 Appearance for the classic look." },
+    { "4.2.1", "gift.fill", "Holiday Extras", "Snowfall, Snow on Tab Bar and Holiday Tab Icons in Interface \342\206\222 Special, plus a Holiday icon style for Feed Shortcuts." },
+    { "4.2.1", "sparkles", "What's New Any Time", "Reopen these highlights from Settings, and tap Release Notes for the full changelog." },
+    { "4.2.1", "chart.bar.fill", "Vote in Polls Right Away", "Tap a poll with Polls off and Apollo offers to turn them on, so you vote in the app instead of the browser." },
+    { "4.2.1", "ipad", "iPad Tabs Catch Up", "Profile picture and Icon-Only tabs on iPad, tabs that hide on scroll, and GIFs and videos that play in iPad Layout." },
+    { "4.2.1", "wrench.and.screwdriver.fill", "Fixes Across the App", "Comment videos autoplay, volume buttons unmute, and fixes for crashes, GraphQL feeds, Gallery View and the Duo." },
 };
 
 static NSString *S(const char *value) { return [NSString stringWithUTF8String:value]; }

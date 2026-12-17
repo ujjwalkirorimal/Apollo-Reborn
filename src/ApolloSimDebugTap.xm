@@ -16,6 +16,7 @@
 #if APOLLO_SIM_BUILD
 
 #import "ApolloAccountCredentials.h"
+#import "ApolloAccountSuspension.h"
 #import "ApolloAutoHideTabBar.h"
 #import "ApolloAsyncDisplayGuard.h"
 #import "ApolloTiledText.h"
@@ -36,6 +37,7 @@
 #import "ApolloGoogleSearch.h"
 #import "ApolloKagiSearch.h"
 #import "ApolloGoogleSearchTab.h"
+#import "ApolloHouston.h"
 #import "ApolloLinkPreviewFetcher.h"
 #import "ApolloProfileEditorWebViewController.h"
 #import "ApolloTranslation.h"
@@ -57,6 +59,7 @@
 #import <mach-o/dyld.h>
 
 void ApolloSubredditIndexDebugDescribeTables(void); // ApolloSubredditIndexPolish.xm (sim-only)
+extern "C" void ApolloGatedSubredditSimSetNoSession(BOOL noSession); // ApolloListEmptyState.xm (sim-only)
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <mach/mach.h>
@@ -2669,10 +2672,86 @@ static BOOL ApolloSimDebugHandleIntegratedMainCommand(NSString *contents) {
         ApolloWebJSONSimSetOAuthBlockedReads(on);
         return YES;
     }
+    // "gatedsession off|on": a gated subreddit's warning as an account with
+    // no web session stored gets it ("Open Reddit" in place of "Continue").
+    if ([contents hasPrefix:@"gatedsession "]) {
+        ApolloGatedSubredditSimSetNoSession([[contents substringFromIndex:13] hasPrefix:@"off"]);
+        return YES;
+    }
+    // "houston on|off" flips Use GraphQL without a trip through Settings (a
+    // thread loaded with it off has Reddit's own "load more" stubs, which
+    // Houston must leave alone once it's back on). "houston clear" empties
+    // Houston's store for the active account, as an app relaunch does: the
+    // "load more" keys of a thread on screen are gone, so its next "load
+    // more" is declined and has to take the usual route with its form intact.
+    // "houston decline <n>" has Houston decline the next n requests it takes
+    // (default 1), as when the GraphQL API can't answer them.
+    if ([contents hasPrefix:@"houston "]) {
+        NSString *payload = [[contents substringFromIndex:8]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ([payload isEqualToString:@"clear"]) {
+            Class houston = objc_getClass("Houston");
+            NSString *account = [ApolloActiveWebSessionUsername() lowercaseString];
+            SEL clear = NSSelectorFromString(@"clearStoreForAccount:");
+            BOOL cleared = account.length && [houston respondsToSelector:clear];
+            if (cleared) ((void (*)(id, SEL, NSString *))objc_msgSend)(houston, clear, account);
+            ApolloLog(@"[SimDebugTap] houston clear -> %@", cleared ? @"store emptied for the active account" : @"nothing to clear");
+        } else if ([payload hasPrefix:@"decline"]) {
+            NSString *argument = [[payload substringFromIndex:7]
+                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSInteger count = argument.length > 0 ? argument.integerValue : 1;
+            ApolloHoustonSimDeclineNext(count);
+            ApolloLog(@"[SimDebugTap] houston decline -> the next %ld request(s) Houston takes", (long)MAX(0, count));
+        } else {
+            ApolloHoustonSetEnabled([payload isEqualToString:@"on"]);
+            ApolloLog(@"[SimDebugTap] houston -> %@", ApolloHoustonStatusHeadline());
+        }
+        return YES;
+    }
     // "routehealth" logs the API-Key-Free route health; "routehealth reset" clears it.
     if ([contents hasPrefix:@"routehealth"]) {
         if ([contents containsString:@"reset"]) ApolloWebJSONRouteHealthReset();
         ApolloLog(@"[SimDebugTap] route health:\n%@", ApolloWebJSONRouteHealthDescription([NSDate timeIntervalSinceReferenceDate]));
+        return YES;
+    }
+    // "suspension <days>|noend|off": Reddit's answer about the ACTIVE account,
+    // for testing without a suspended one: suspended with that long left
+    // (fractions work: 0.2 is under five hours), suspended with no end date, or
+    // not suspended. It goes through the call Reddit's own answers do
+    // (ApolloAccountSuspensionNoteUserData), so the red banner follows. The
+    // account's next real answer from Reddit replaces it.
+    if ([contents hasPrefix:@"suspension "]) {
+        NSString *argument = [[contents substringFromIndex:11]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *username = ApolloActiveAccountUsername();
+        if (username.length == 0) {
+            ApolloLog(@"[SimDebugTap] suspension: no active account");
+            return YES;
+        }
+        NSMutableDictionary *user = [@{ @"name": username } mutableCopy];
+        if ([argument isEqualToString:@"off"]) {
+            user[@"is_suspended"] = @NO;
+        } else {
+            user[@"is_suspended"] = @YES;
+            if (argument.doubleValue > 0) {
+                user[@"suspension_expiration_utc"] = @(floor([[NSDate date] timeIntervalSince1970] + argument.doubleValue * 86400.0));
+            }
+        }
+        BOOL changed = ApolloAccountSuspensionNoteUserData(username, user);
+        ApolloLog(@"[SimDebugTap] suspension %@ for u/%@ -> %@", argument, username, changed ? @"changed" : @"no change");
+        return YES;
+    }
+    // "ratelimit <seconds>" holds the active account as a refused request does
+    // (default 300 s) and "ratelimit off" ends the hold: the notice, the held
+    // lookups and the lists waiting for the reset, with nothing really refused.
+    if ([contents hasPrefix:@"ratelimit"]) {
+        NSString *argument = [[contents substringFromIndex:9]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *username = ApolloActiveWebSessionUsername();
+        NSTimeInterval seconds = [argument isEqualToString:@"off"] ? 0 : (argument.length > 0 ? argument.doubleValue : 300);
+        ApolloWebJSONSimSetRateLimit(username, seconds);
+        ApolloLog(@"[SimDebugTap] rate limit on u/%@: %@", username,
+                  seconds > 0 ? [NSString stringWithFormat:@"held for %.0fs", seconds] : @"lifted");
         return YES;
     }
     if ([contents hasPrefix:@"lpm "]) {
@@ -3708,6 +3787,119 @@ static void ApolloSimDebugTapNotification(CFNotificationCenterRef center, void *
             NSString *payload = [[contents substringFromIndex:5] stringByTrimmingCharactersInSet:
                 NSCharacterSet.newlineCharacterSet];
             ApolloSimDebugTypeText(payload);
+            return;
+        }
+        // "staleselect [extra]": deliver a row selection to the on-screen list's
+        // ListAdapter for row objects.count + extra (default 0), one past the end:
+        // the state #1846 crashed in (Texture's table still had a row the adapter's
+        // objects no longer did when the tap's deferred selection arrived). Goes
+        // through every hook on -[ListAdapter tableNode:didSelectRowAtIndexPath:],
+        // the same chain as the crash report. Without the guard Apollo traps here.
+        if ([contents hasPrefix:@"staleselect"]) {
+            NSInteger extra = MAX(0, [[contents substringFromIndex:@"staleselect".length] integerValue]);
+            // The tallest on-screen ASTableView whose tableNode is driven by a
+            // ListAdapter (comments, inbox, profile lists).
+            Class adapterClass = objc_getClass("_TtC6Apollo11ListAdapter");
+            Class tableClass = objc_getClass("ASTableView");
+            SEL tableNodeSel = NSSelectorFromString(@"tableNode");
+            __block UIScrollView *best = nil;
+            __block id tableNode = nil, adapter = nil;
+            __block void (^walk)(UIView *) = nil;
+            void (^visit)(UIView *) = ^(UIView *view) {
+                if (view.hidden || view.alpha <= 0.01) return;
+                if (tableClass && [view isKindOfClass:tableClass] && [view respondsToSelector:tableNodeSel]) {
+                    id node = ((id (*)(id, SEL))objc_msgSend)(view, tableNodeSel);
+                    id delegate = [node respondsToSelector:@selector(delegate)] ? ((id (*)(id, SEL))objc_msgSend)(node, @selector(delegate)) : nil;
+                    UIScrollView *scroll = (UIScrollView *)view;
+                    if (adapterClass && [delegate isKindOfClass:adapterClass] &&
+                        (!best || scroll.contentSize.height > best.contentSize.height)) {
+                        best = scroll; tableNode = node; adapter = delegate;
+                    }
+                }
+                for (UIView *subview in view.subviews) walk(subview);
+            };
+            walk = visit;
+            for (UIWindow *window in ApolloAllWindows()) {
+                if (!window.hidden) visit(window);
+            }
+            walk = nil;
+            Ivar objectsIvar = adapterClass ? class_getInstanceVariable(adapterClass, "objects") : NULL;
+            if (!adapter || ![adapter isKindOfClass:adapterClass] || !objectsIvar) {
+                ApolloLog(@"[SimDebugTap] staleselect: no ListAdapter-backed list on screen (%@)", NSStringFromClass([best class]));
+                return;
+            }
+            uintptr_t buffer = *(uintptr_t *)((uint8_t *)(__bridge void *)adapter + ivar_getOffset(objectsIvar));
+            NSInteger count = buffer ? *(NSInteger *)(buffer + 0x10) : 0;
+            NSIndexPath *stale = [NSIndexPath indexPathForRow:count + extra inSection:0];
+            ApolloLog(@"[SimDebugTap] staleselect: selecting row %ld of %ld in %@", (long)stale.row, (long)count,
+                      NSStringFromClass([adapter class]));
+            ((void (*)(id, SEL, id, id))objc_msgSend)(adapter, @selector(tableNode:didSelectRowAtIndexPath:), tableNode, stale);
+            ApolloLog(@"[SimDebugTap] staleselect: returned without a crash");
+            return;
+        }
+        // "markedtext <text>": put <text> in the first-responder text view as marked
+        // (provisional) text at the caret, the way a Japanese/Chinese keyboard or an
+        // inline prediction does before it's committed. Apollo's composer
+        // textViewDidChange: returns early while markedTextRange is set, so this
+        // checks whether a u/ or r/ suggestion picked in that state leaves the
+        // search open (#1770). On iOS 27.1 it doesn't: the pick commits the marked
+        // text first, and the search ends.
+        if ([contents hasPrefix:@"markedtext "]) {
+            NSString *payload = [[contents substringFromIndex:@"markedtext ".length]
+                stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+            __block UITextView *field = nil;
+            __block void (^walk)(UIView *) = nil;
+            void (^visit)(UIView *) = ^(UIView *view) {
+                if (field) return;
+                if ([view isKindOfClass:UITextView.class] && view.isFirstResponder) { field = (UITextView *)view; return; }
+                for (UIView *subview in view.subviews) walk(subview);
+            };
+            walk = visit;
+            for (UIWindow *window in ApolloAllWindows()) {
+                if (!window.hidden) visit(window);
+            }
+            walk = nil;
+            if (!field) {
+                ApolloLog(@"[SimDebugTap] markedtext: no first-responder text view");
+                return;
+            }
+            [field setMarkedText:payload selectedRange:NSMakeRange(payload.length, 0)];
+            ApolloLog(@"[SimDebugTap] markedtext: set '%@' (markedTextRange %@)", payload,
+                      field.markedTextRange ? @"set" : @"nil");
+            return;
+        }
+        // "stalemention": leave the on-screen composer the way an r/ suggestion pick
+        // does when Apollo's textViewDidChange: never ends the search inside it:
+        // searchType = subreddit (0), beginningSearchPosition = nil. That is the state
+        // the #1770 report trapped in on the next keystroke (brk 0x1001b9548).
+        if ([contents hasPrefix:@"stalemention"]) {
+            Class composerClass = objc_getClass("_TtC6Apollo21ComposeViewController");
+            Ivar typeIvar = composerClass ? class_getInstanceVariable(composerClass, "searchType") : NULL;
+            Ivar startIvar = composerClass ? class_getInstanceVariable(composerClass, "beginningSearchPosition") : NULL;
+            __block UITextView *field = nil;
+            __block void (^walk)(UIView *) = nil;
+            void (^visit)(UIView *) = ^(UIView *view) {
+                if (field) return;
+                if ([view isKindOfClass:UITextView.class] && view.isFirstResponder) { field = (UITextView *)view; return; }
+                for (UIView *subview in view.subviews) walk(subview);
+            };
+            walk = visit;
+            for (UIWindow *window in ApolloAllWindows()) {
+                if (!window.hidden) visit(window);
+            }
+            walk = nil;
+            id composer = field.delegate;
+            if (!typeIvar || !startIvar || ![composer isKindOfClass:composerClass]) {
+                ApolloLog(@"[SimDebugTap] stalemention: no composer on screen (delegate %@)", NSStringFromClass([composer class]));
+                return;
+            }
+            uint8_t *base = (uint8_t *)(__bridge void *)composer;
+            uint8_t *start = base + ivar_getOffset(startIvar);
+            ApolloLog(@"[SimDebugTap] stalemention: searchType %u -> 0, start %@ -> nil", base[ivar_getOffset(typeIvar)],
+                      (start[sizeof(NSInteger)] & 1) ? @"nil" : @(*(NSInteger *)start));
+            base[ivar_getOffset(typeIvar)] = 0;
+            *(NSInteger *)start = 0;
+            start[sizeof(NSInteger)] = 1;
             return;
         }
         BOOL isSwipe = [contents hasPrefix:@"swipe "];

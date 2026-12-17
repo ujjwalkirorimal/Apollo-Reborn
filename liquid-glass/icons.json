@@ -8,12 +8,12 @@
     },
     {
       "id": "classics", "title": "Classics",
-      "coverIconIDs": ["LG-white", "LG-crimson", "LG-galactic-zoomer"],
+      "coverIconIDs": ["LG-fossil-noel", "LG-sleigh-ride", "LG-polar-lights"],
       "description": "Dozens of colorful variants and one-off designs from the original Apollo app, recreated in Liquid Glass."
     },
     {
       "id": "helios", "title": "Helios",
-      "coverIconIDs": ["witching-hour", "helios", "helios-count"],
+      "coverIconIDs": ["helios-8-bit-noel", "helios-frostbite", "helios-silent-night"],
       "description": "Icons inspired by the Hyper Suit 4000 icon from Apollo, and the Modern icons by paulo1manso."
     },
     {
@@ -55,17 +55,17 @@
     },
     {
       "id": "christmas", "title": "Christmas", "start": "12-01", "end": "12-25",
-      "iconIDs": ["ye-snow-guardian", "sir-yule-treemas", "george", "santapollo", "under-the-tree",
-                  "under-the-tree-ii", "under-the-tree-iii"]
+      "iconIDs": ["LG-ye-snow-guardian", "sir-yule-treemas", "LG-george", "santapollo", "under-the-tree",
+                  "under-the-tree-ii", "under-the-tree-iii",
+                  "helios-8-bit-noel", "helios-silent-night", "helios-frostbite",
+                  "LG-north-pole", "LG-special-delivery", "LG-fossil-noel", "LG-sleigh-ride", "LG-polar-lights"]
     }
   ],
   "nativeIcons": [
-    { "id": "ye-snow-guardian",    "displayName": "Ye Snow Guardian",    "designer": "Qi Sandor",                         "standardPack": "ultra",     "nativeRow": 2 },
     { "id": "jackopollo",          "displayName": "Jack-o'-pollo",       "designer": "Anthony Piraino (The Iconfactory)", "standardPack": "ultra",     "nativeRow": 11 },
     { "id": "sir-yule-treemas",    "displayName": "Sir Yule Treemas",    "designer": "Anthony Piraino (The Iconfactory)", "standardPack": "ultra",     "nativeRow": 13 },
     { "id": "demogorgon",          "displayName": "Demogorgon",          "designer": "Matthew Skiles",                    "standardPack": "ultra",     "nativeRow": 21 },
     { "id": "apolloween",          "displayName": "Apollowe'en",         "designer": "Anthony Piraino (The Iconfactory)", "standardPack": "ultra",     "nativeRow": 23 },
-    { "id": "george",              "displayName": "Gingerbread George",  "designer": "Qi Sandor",                         "standardPack": "ultra",     "nativeRow": 25 },
     { "id": "gordon-ramesses",     "displayName": "Gordon Ramesses",     "designer": "Matthew Skiles",                    "standardPack": "ultra",     "nativeRow": 35 },
     { "id": "santapollo",          "displayName": "Santapollo",          "designer": "Matthew Skiles",                    "standardPack": "ultra",     "nativeRow": 37 },
     { "id": "frankenpollo",        "displayName": "Frankenpollo",        "designer": "Matthew Skiles",                    "standardPack": "ultra",     "nativeRow": 54 },
@@ -133,6 +133,13 @@
     { "id": "LG-tld",                   "displayName": "Yo. Jonathan Here.",  "designer": "IllIIllIllIllII", "group": "classics" },
     { "id": "LG-snazzy",                "displayName": "Margaret",            "designer": "IllIIllIllIllII", "group": "classics" },
     { "id": "LG-eap",                   "displayName": "Icons Drop Test",     "designer": "IllIIllIllIllII", "group": "classics" },
+    { "id": "LG-ye-snow-guardian",      "displayName": "Ye Snow Guardian",    "designer": "Qi Sandor",       "group": "classics" },
+    { "id": "LG-george",                "displayName": "Gingerbread George",  "designer": "Qi Sandor",       "group": "classics" },
+    { "id": "LG-north-pole",            "displayName": "North Pole",             "designer": "IllIIllIllIllII", "group": "classics" },
+    { "id": "LG-special-delivery",      "displayName": "Special Delivery",       "designer": "IllIIllIllIllII", "group": "classics" },
+    { "id": "LG-fossil-noel",           "displayName": "Fossil Noel",            "designer": "IllIIllIllIllII", "group": "classics" },
+    { "id": "LG-sleigh-ride",           "displayName": "Sleigh Ride",            "designer": "IllIIllIllIllII", "group": "classics" },
+    { "id": "LG-polar-lights",          "displayName": "Polar Lights",           "designer": "IllIIllIllIllII", "group": "classics" },
 
     
     { "id": "bajader-aperture-science", "displayName": "Aperture Science",    "designer": "bajader",         "group": "concepts" },
@@ -161,6 +168,9 @@
     { "id": "helios-pixel",             "displayName": "Pixels",              "designer": "IllIIllIllIllII", "group": "helios" },
     { "id": "witching-hour",             "displayName": "Witching Hour",       "designer": "IllIIllIllIllII", "group": "helios" },
     { "id": "helios-count",              "displayName": "Count Helios",        "designer": "IllIIllIllIllII", "group": "helios" },
+    { "id": "helios-8-bit-noel",        "displayName": "8-Bit Noel",             "designer": "IllIIllIllIllII", "group": "helios" },
+    { "id": "helios-silent-night",      "displayName": "Silent Night",           "designer": "IllIIllIllIllII", "group": "helios" },
+    { "id": "helios-frostbite",         "displayName": "Frostbite",              "designer": "IllIIllIllIllII", "group": "helios" },
 
     { "id": "in-the-jungle",            "displayName": "Safari",              "designer": "Matthew Skiles",  "standardPack": "ultra" },
     { "id": "space-paws",               "displayName": "Space Paws",          "designer": "Raphael Lopes",   "standardPack": "ultra" },

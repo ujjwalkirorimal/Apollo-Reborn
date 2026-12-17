@@ -74,6 +74,26 @@ int main(void) {
         CHECK(!s.waitingForRateLimit, "another account's hold doesn't make this account's list wait");
         ApolloListRecordOutcome(nil, ApolloListOutcomeFailed, YES); // a list with no state: no crash
 
+        // Whose hold a list's next page waits on: the account the request goes out as.
+        // Mid-switch from A to B the saved selection still says A; a list must never be judged by it
+        // while the live selection or its own first page names the account.
+        ApolloListLoadState *listB = State(@"b");
+        ApolloListLoadState *listA = State(@"a");
+        CHECK([ApolloListNextPageAccountFor(listB, @"b", @"a") isEqualToString:@"b"],
+              "mid-switch, the incoming account's list is judged by the incoming account, not the saved outgoing one");
+        CHECK([ApolloListNextPageAccountFor(listA, @"b", @"a") isEqualToString:@"b"],
+              "a list still showing the outgoing account's page goes out as the account selected now");
+        CHECK([ApolloListNextPageAccountFor(nil, @"b", @"a") isEqualToString:@"b"],
+              "a list with no first page tracked follows the live selection");
+        CHECK([ApolloListNextPageAccountFor(listB, nil, @"a") isEqualToString:@"b"],
+              "with the live selection unreadable, the list's own first-page account stands in before the saved one");
+        CHECK(ApolloListNextPageAccountFor(State(nil), nil, @"a") == nil,
+              "an API-key account's list isn't handed to the saved selection's account");
+        CHECK([ApolloListNextPageAccountFor(nil, nil, @"a") isEqualToString:@"a"],
+              "only a list with neither falls back to the saved selection");
+        CHECK(ApolloListNextPageAccountFor(nil, nil, nil) == nil, "nobody signed in: no account, no wait");
+        CHECK(ApolloListNextPageAccountFor(listB, @"", @"a") == listB.account, "an empty live name counts as unreadable");
+
         // Overlapping first pages: Apollo shows the one that arrives last, and the wait follows it.
         s = State(@"a");
         ApolloListRecordOutcome(s, ApolloListOutcomeFailed, YES);
@@ -165,6 +185,140 @@ int main(void) {
         CHECK(Fire(605) && sPasses == 2 && sListRateLimitRetryAt == 610,
               "the stale 605 pass still runs (finding nothing new) and leaves the 610 one pending");
         CHECK(Fire(610) && sPasses == 3 && sListRateLimitRetryAt == 0, "the 610 pass runs");
+
+        // A subreddit behind Reddit's content warning (a "gated" one).
+        sHolds[@"a"] = @60;
+        ApolloListLoadState *gated = State(@"a");
+        ApolloListRecordOutcome(gated, ApolloListOutcomeFailed, YES);
+        CHECK(gated.waitingForRateLimit, "a failed first page during a hold waits, until it turns out to be gated");
+        ApolloListRecordGate(gated, @"Content Advisory", @"Drugs", nil);
+        CHECK([gated.gateWarning isEqualToString:@"Content Advisory"] && [gated.gateSubreddit isEqualToString:@"Drugs"] &&
+              !gated.gateStillShown && !gated.waitingForRateLimit, "a gated first page shows the warning and doesn't wait on the rate limit");
+        CHECK([ApolloListGateText(gated) isEqualToString:@"Reddit has flagged this subreddit with a content warning."], "the gated line");
+        gated.requestUsername = @"a";
+        CHECK([ApolloListGateShownKey(gated) isEqualToString:@"a/drugs"], "the warning's key is the account and subreddit");
+        CHECK(ApolloListGateOpensOnItsOwn(gated, nil), "a gated first page opens its warning on its own");
+        CHECK(!ApolloListGateOpensOnItsOwn(gated, @"a/drugs"), "but only once per screen (Not Now, then a pull to refresh)");
+        CHECK(ApolloListGateOpensOnItsOwn(gated, @"b/drugs"), "another account's first page on the same screen opens it again");
+        CHECK(ApolloListGateOpensOnItsOwn(gated, @"a/morbidreality"), "and so does another subreddit's");
+        gated.gateAccepting = YES;
+        CHECK(!ApolloListGateOpensOnItsOwn(gated, nil), "not while the warning is being accepted");
+        gated.gateFailure = @"Couldn't reach Reddit.";
+        ApolloListRecordGate(gated, @"Content Advisory", @"Drugs", @"drugs");
+        CHECK(gated.gateStillShown && !gated.gateAccepting && gated.gateFailure == nil,
+              "the same warning right after accepting it says Reddit still shows it, and a new page clears the last attempt");
+        CHECK([ApolloListGateText(gated) isEqualToString:@"Reddit still shows this subreddit's content warning."], "the line after that");
+        CHECK(!ApolloListGateOpensOnItsOwn(gated, nil), "the same warning right after Continue doesn't open again on its own");
+        ApolloListRecordGate(gated, @"Content Advisory", @"Drugs", @"apple");
+        CHECK(!gated.gateStillShown, "accepting another subreddit's warning says nothing about this one");
+        gated.gateFailure = @"Couldn't reach Reddit.";
+        CHECK([ApolloListGateText(gated) isEqualToString:@"Couldn't reach Reddit."], "a failed attempt is what the line says");
+        CHECK(!ApolloListGateOpensOnItsOwn(gated, nil), "nor after a failed attempt to send it");
+        ApolloListRecordGate(gated, nil, nil, nil);
+        CHECK(gated.gateWarning == nil && gated.gateSubreddit == nil, "any other failure isn't gated");
+
+        // What follows "Continue".
+        CHECK(ApolloListGateStepAfterAccept(ApolloListGateAcceptSent, NO) == ApolloListGateStepReload &&
+              ApolloListGateStepAfterAccept(ApolloListGateAcceptSent, YES) == ApolloListGateStepReload, "a form Reddit took reloads the list");
+        CHECK(ApolloListGateStepAfterAccept(ApolloListGateAcceptFailed, NO) == ApolloListGateStepSayFailed &&
+              ApolloListGateStepAfterAccept(ApolloListGateAcceptFailed, YES) == ApolloListGateStepSayFailed, "one that didn't get through says so");
+        CHECK(ApolloListGateStepAfterAccept(ApolloListGateAcceptSignIn, NO) == ApolloListGateStepRefreshSession,
+              "a web session Reddit asks to sign in is replaced, not reloaded with");
+        CHECK(ApolloListGateStepAfterAccept(ApolloListGateAcceptSignIn, YES) == ApolloListGateStepPointAtReddit,
+              "a new session Reddit asks to sign in all the same isn't asked to sign in again");
+        ApolloListRecordGate(gated, @"Content Advisory", nil, nil);
+        CHECK(gated.gateWarning == nil, "a warning with no one subreddit to accept it for isn't shown as one");
+        ApolloListRecordOutcome(gated, ApolloListOutcomeNone, NO);
+        ApolloListRecordGate(gated, @"Content Advisory", @"Drugs", nil);
+        CHECK(gated.gateWarning == nil, "only a failed first page is gated");
+        ApolloListLoadState *comments = State(@"a");
+        comments.kind = ApolloListKindUserComments;
+        ApolloListRecordOutcome(comments, ApolloListOutcomeFailed, YES);
+        ApolloListRecordGate(comments, @"Content Advisory", @"Drugs", nil);
+        CHECK(comments.gateWarning == nil && comments.waitingForRateLimit, "only a list of posts is gated; the others keep their rate-limit wait");
+        ApolloListRecordGate(nil, @"Content Advisory", @"Drugs", nil);
+    }
+
+    // A profile's empty Posts (issue #1829): which listing paths are a profile's posts, and what
+    // the list says in place of Apollo's "No submitted posts".
+    {
+        CHECK([ApolloListSubmittedUsername(@"user/TheIType/submitted.json") isEqualToString:@"TheIType"], "a profile's posts path names the profile");
+        CHECK([ApolloListSubmittedUsername(@"/user/TheIType/submitted/.json") isEqualToString:@"TheIType"], "slashes around the path don't matter");
+        CHECK([ApolloListSubmittedUsername(@"user/TheIType/submitted") isEqualToString:@"TheIType"], "nor does the extension");
+        CHECK(ApolloListSubmittedUsername(@"user/TheIType/upvoted.json") == nil, "a profile's upvoted posts aren't its posts");
+        CHECK(ApolloListSubmittedUsername(@"user/TheIType/comments.json") == nil, "nor its comments");
+        CHECK(ApolloListSubmittedUsername(@"r/submitted/hot.json") == nil, "a subreddit named submitted isn't a profile");
+        CHECK(ApolloListSubmittedUsername(@"user/submitted") == nil, "a path too short for a list isn't one");
+        CHECK(ApolloListSubmittedUsername(nil) == nil, "no path, no profile");
+
+        ApolloListLoadState *posts = State(nil);
+        posts.kind = ApolloListKindPosts;
+        posts.username = @"TheIType";
+        posts.requestUsername = @"someoneelse";
+        CHECK(ApolloListHiddenPostsText(posts) == nil, "a list still loading keeps Apollo's state");
+        posts.outcome = ApolloListOutcomeEmpty;
+        CHECK([ApolloListHiddenPostsText(posts) isEqualToString:@"No posts to show.\nu/⁠TheIType may keep their posts hidden."],
+              "someone else's empty posts may be hidden");
+        posts.requestUsername = nil;
+        CHECK(ApolloListHiddenPostsText(posts) != nil, "signed out (the API key's app-only token) is someone else too");
+        posts.requestUsername = @"theitype";
+        CHECK(ApolloListHiddenPostsText(posts) == nil, "the account's own empty posts are no posts, as Apollo says");
+        posts.requestUsername = @"someoneelse";
+        posts.timeFiltered = YES;
+        CHECK([ApolloListHiddenPostsText(posts) isEqualToString:@"No posts in this time range"], "a time range says so, like Comments");
+        posts.timeFiltered = NO;
+        posts.outcome = ApolloListOutcomeFailed;
+        CHECK(ApolloListHiddenPostsText(posts) == nil, "a failed page isn't an empty one");
+        posts.outcome = ApolloListOutcomeEmpty;
+        posts.username = nil;
+        CHECK(ApolloListHiddenPostsText(posts) == nil, "Home, a subreddit or a profile's upvoted keep Apollo's text");
+        posts.username = @"TheIType";
+        posts.kind = ApolloListKindUserComments;
+        CHECK(ApolloListHiddenPostsText(posts) == nil, "only a Posts list");
+    }
+
+    // An All Time page that comes back after Top > Week has gone out on the same list (#1864 review).
+    // A new first page replaces the list's state, and a page's completion records on whichever state
+    // is current, so each page brings what it asked for, taken when it went out.
+    {
+        ApolloListLoadState *(^firstPage)(BOOL) = ^(BOOL timeFiltered) {
+            ApolloListLoadState *state = State(nil);
+            state.username = @"TheIType";
+            state.requestUsername = @"someoneelse";
+            state.timeFiltered = timeFiltered;
+            return state;
+        };
+        NSString *const hidden = @"No posts to show.\nu/⁠TheIType may keep their posts hidden.";
+        NSString *const range = @"No posts in this time range";
+
+        // All Time goes out, then Top > Week; All Time comes back first, then Week.
+        ApolloListLoadState *allTime = firstPage(NO);
+        NSString *allTimeUsername = allTime.username;
+        BOOL allTimeFiltered = allTime.timeFiltered;
+        ApolloListLoadState *week = firstPage(YES); // now the list's state
+        NSString *weekUsername = week.username;
+        BOOL weekFiltered = week.timeFiltered;
+        ApolloListRecordFirstPage(week, ApolloListOutcomeEmpty, YES, allTimeUsername, allTimeFiltered);
+        CHECK([ApolloListHiddenPostsText(week) isEqualToString:hidden],
+              "an empty All Time page arriving after Week went out says the posts may be hidden, not a time range");
+        ApolloListRecordFirstPage(week, ApolloListOutcomeEmpty, YES, weekUsername, weekFiltered);
+        CHECK([ApolloListHiddenPostsText(week) isEqualToString:range], "the Week page that follows it says a time range");
+
+        // Week comes back first and All Time last: Apollo shows All Time's page, so its text stays.
+        week = firstPage(YES);
+        ApolloListRecordFirstPage(week, ApolloListOutcomeEmpty, YES, weekUsername, weekFiltered);
+        CHECK([ApolloListHiddenPostsText(week) isEqualToString:range], "Week's own empty page says a time range");
+        ApolloListRecordFirstPage(week, ApolloListOutcomeEmpty, YES, allTimeUsername, allTimeFiltered);
+        CHECK([ApolloListHiddenPostsText(week) isEqualToString:hidden], "a late All Time page after it is described as All Time");
+
+        // A late All Time page that brought posts: no message, and Week's empty page after it still says a time range.
+        week = firstPage(YES);
+        ApolloListRecordFirstPage(week, ApolloListOutcomeNone, NO, allTimeUsername, allTimeFiltered);
+        CHECK(ApolloListHiddenPostsText(week) == nil, "a late page with posts in it shows them, no message");
+        ApolloListRecordFirstPage(week, ApolloListOutcomeEmpty, NO, weekUsername, weekFiltered);
+        CHECK([ApolloListHiddenPostsText(week) isEqualToString:range], "Week's empty page after it says a time range");
+
+        ApolloListRecordFirstPage(nil, ApolloListOutcomeEmpty, YES, @"TheIType", NO); // a list with no state: no crash
     }
     if (failures) {
         NSLog(@"%d list rate-limit check(s) failed", failures);

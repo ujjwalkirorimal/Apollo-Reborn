@@ -2,6 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 
 #import "ApolloCommon.h"
 #import "ApolloFavoriteConfirm.h"
@@ -9,6 +10,7 @@
 #import "ApolloDuoRail.h"
 #import "ApolloDuoSplitView.h"
 #import "ApolloMetaFeedRowRecovery.h"
+#import "ApolloMultiredditEdit.h"
 #import "ApolloFeedShortcutsAppearance.h"
 #import "ApolloState.h"
 #import "ApolloThemeRuntime.h"
@@ -101,6 +103,7 @@ static NSString * const ApolloSubredditIndexFavoriteSubredditsKey = @"FavoriteSu
 static void (*orig_ApolloRedditListWillDisplayHeader)(id self, SEL _cmd, UITableView *tableView, UIView *view, NSInteger section) = NULL;
 static void (*orig_ApolloRedditListWillDisplayCell)(id self, SEL _cmd, UITableView *tableView, UITableViewCell *cell, NSIndexPath *indexPath) = NULL;
 static CGFloat (*orig_ApolloRedditListHeightForRow)(id self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) = NULL;
+static CGFloat (*orig_ApolloRedditListHeightForHeader)(id self, SEL _cmd, UITableView *tableView, NSInteger section) = NULL;
 static void (*orig_ApolloSubredditHeaderLayoutSubviews)(id self, SEL _cmd) = NULL;
 static void (*orig_ApolloSubredditHeaderSetFrame)(id self, SEL _cmd, CGRect frame) = NULL;
 
@@ -236,7 +239,7 @@ static BOOL ApolloMetaFeedTableIsInEditMode(UITableView *tableView) {
 @property (nonatomic, strong) UISelectionFeedbackGenerator *selectionFeedbackGenerator;
 @property (nonatomic) NSInteger activeIndex;
 @property (nonatomic) NSInteger lastScrolledIndex;
-@property (nonatomic, strong) UILongPressGestureRecognizer *scrubGesture;
+@property (nonatomic, strong) UIGestureRecognizer *scrubGesture;
 - (void)apollo_applyThemeTintToLabels;
 - (void)apollo_scheduleDeferredThemeTintRefresh;
 - (void)updateWithTableView:(UITableView *)tableView titles:(NSArray<NSString *> *)titles;
@@ -1588,6 +1591,94 @@ static void ApolloSubredditIndexRemoveStarProxyFromCell(UITableViewCell *cell) {
 
 @end
 
+// The index's scrub recognizer. It claims every touch that lands on the index
+// (ancestor navigation pans are required to wait for it, see
+// -gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:) but stays
+// Possible until the finger has moved past the slop, then decides once:
+//   - a drag that is mostly leftward (Apollo's right-edge forward swipe
+//     starting on the index) fails it, so the waiting navigation pan takes
+//     over and the list is never scrolled;
+//   - any other movement past the slop begins the scrub;
+//   - a touch lifted without moving ends it as a tap (jump to that letter).
+// A UILongPressGestureRecognizer with minimumPressDuration 0 began at
+// touch-down instead, so a forward swipe from the index scrubbed the list
+// (issue #1695).
+static const CGFloat ApolloSubredditIndexScrubSlop = 6.0;
+
+@interface ApolloSubredditIndexScrubGestureRecognizer : UIGestureRecognizer
+@property (nonatomic) CGPoint apollo_startPoint;
+@end
+
+@implementation ApolloSubredditIndexScrubGestureRecognizer
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    if (touches.count != 1 || self.numberOfTouches > 1) {
+        // A second finger ends the index gesture. Failed is only valid while
+        // it is still undecided; a scrub that already began must cancel.
+        if (self.state == UIGestureRecognizerStatePossible) {
+            self.state = UIGestureRecognizerStateFailed;
+        } else if (self.state == UIGestureRecognizerStateBegan ||
+                   self.state == UIGestureRecognizerStateChanged) {
+            ApolloLog(@"[SubredditIndex] scrub cancelled by a second touch");
+            self.state = UIGestureRecognizerStateCancelled;
+        }
+        return;
+    }
+    self.apollo_startPoint = [touches.anyObject locationInView:self.view];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesMoved:touches withEvent:event];
+    if (self.state == UIGestureRecognizerStatePossible) {
+        CGPoint point = [touches.anyObject locationInView:self.view];
+        CGFloat dx = point.x - self.apollo_startPoint.x;
+        CGFloat dy = point.y - self.apollo_startPoint.y;
+        if (hypot(dx, dy) < ApolloSubredditIndexScrubSlop) return;
+        // Decide once, at the slop: mostly leftward means a navigation swipe.
+        if (dx < 0.0 && fabs(dx) > fabs(dy) * 1.5) {
+            ApolloLog(@"[SubredditIndex] scrub yields to a horizontal swipe (dx %.0f, dy %.0f)", dx, dy);
+            self.state = UIGestureRecognizerStateFailed;
+        } else {
+            self.state = UIGestureRecognizerStateBegan;
+        }
+    } else if (self.state == UIGestureRecognizerStateBegan ||
+               self.state == UIGestureRecognizerStateChanged) {
+        self.state = UIGestureRecognizerStateChanged;
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    // From Possible this is a tap; the action sees Ended with nothing scrolled.
+    if (self.state == UIGestureRecognizerStatePossible ||
+        self.state == UIGestureRecognizerStateBegan ||
+        self.state == UIGestureRecognizerStateChanged) {
+        self.state = UIGestureRecognizerStateEnded;
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesCancelled:touches withEvent:event];
+    if (self.state == UIGestureRecognizerStatePossible) {
+        self.state = UIGestureRecognizerStateFailed;
+    } else if (self.state == UIGestureRecognizerStateBegan ||
+               self.state == UIGestureRecognizerStateChanged) {
+        self.state = UIGestureRecognizerStateCancelled;
+    }
+}
+
+@end
+
+// YES while the list's navigation controller is in an interactive push/pop
+// (e.g. a forward swipe already revealing the next page). The index must not
+// scroll the list underneath that transition.
+static BOOL ApolloSubredditIndexNavigationTransitionIsInteractive(UIView *view) {
+    UINavigationController *nav = ApolloSubredditIndexOwningViewController(view).navigationController;
+    id<UIViewControllerTransitionCoordinator> coordinator = nav.transitionCoordinator;
+    return coordinator && coordinator.isInteractive;
+}
+
 @implementation ApolloSubredditIndexOverlayView
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1600,10 +1691,8 @@ static void ApolloSubredditIndexRemoveStarProxyFromCell(UITableViewCell *cell) {
         self.clipsToBounds = NO;
         // Claim the index touch at touch-down. Raw touches can be delayed or
         // cancelled by the extra navigation/split ancestors in the Duo sidebar.
-        self.scrubGesture = [[UILongPressGestureRecognizer alloc]
+        self.scrubGesture = [[ApolloSubredditIndexScrubGestureRecognizer alloc]
             initWithTarget:self action:@selector(apollo_scrub:)];
-        self.scrubGesture.minimumPressDuration = 0.0;
-        self.scrubGesture.allowableMovement = CGFLOAT_MAX;
         self.scrubGesture.delegate = self;
         [self addGestureRecognizer:self.scrubGesture];
     }
@@ -1752,9 +1841,17 @@ static void ApolloSubredditIndexRemoveStarProxyFromCell(UITableViewCell *cell) {
         [other isKindOfClass:UIPanGestureRecognizer.class];
 }
 
-- (void)apollo_scrub:(UILongPressGestureRecognizer *)gesture {
+- (void)apollo_scrub:(UIGestureRecognizer *)gesture {
+    BOOL tapped = gesture.state == UIGestureRecognizerStateEnded &&
+        self.lastScrolledIndex == NSNotFound;
     if (gesture.state == UIGestureRecognizerStateBegan ||
-        gesture.state == UIGestureRecognizerStateChanged) {
+        gesture.state == UIGestureRecognizerStateChanged || tapped) {
+        if (ApolloSubredditIndexNavigationTransitionIsInteractive(self)) {
+            // A navigation swipe already owns this touch: leave the list alone.
+            self.activeIndex = NSNotFound;
+            [self applyMagnificationForIndex:NSNotFound animated:YES];
+            return;
+        }
         NSInteger index = [self indexForPoint:[gesture locationInView:self]];
         if (index == NSNotFound || index >= (NSInteger)self.titles.count) return;
         self.activeIndex = index;
@@ -1764,6 +1861,11 @@ static void ApolloSubredditIndexRemoveStarProxyFromCell(UITableViewCell *cell) {
         [self.selectionFeedbackGenerator selectionChanged];
         [self.selectionFeedbackGenerator prepare];
         ApolloSubredditIndexScrollToTitle(self.tableView, self.titles[index], index);
+        if (tapped) {
+            self.activeIndex = NSNotFound;
+            self.lastScrolledIndex = NSNotFound;
+            [self applyMagnificationForIndex:NSNotFound animated:YES];
+        }
     } else if (gesture.state == UIGestureRecognizerStateEnded ||
                gesture.state == UIGestureRecognizerStateCancelled ||
                gesture.state == UIGestureRecognizerStateFailed) {
@@ -1794,6 +1896,18 @@ static NSInteger ApolloSubredditIndexSectionForIndexTitle(UITableView *tableView
         section = ((NSInteger (*)(id, SEL, UITableView *, NSString *, NSInteger))objc_msgSend)(dataSource, sectionForTitle, tableView, title, titleIndex);
     }
     return section;
+}
+
+// The section of one of the index's leading glyphs (★ favorites, ○
+// multireddits), read from its position: Apollo's index handler (and
+// FollowingSection's, under its remap) maps those slots to the section at the
+// same position. Layout callbacks can't ask the handler: once Apollo's own
+// index has taken a touch that wasn't a vertical scrub, it answers NSNotFound
+// for every title and scrolls the list 100 ms later.
+static NSInteger ApolloSubredditIndexGlyphSection(UITableView *tableView, NSString *glyph) {
+    NSArray<NSString *> *titles = ApolloSubredditIndexTitlesForTable(tableView);
+    NSUInteger position = titles ? [titles indexOfObject:glyph] : NSNotFound;
+    return position == NSNotFound ? NSNotFound : (NSInteger)position;
 }
 
 static BOOL ApolloSubredditIndexCellIsInFavoritesSection(UITableViewCell *cell, UITableView *tableView) {
@@ -2773,10 +2887,130 @@ static void ApolloSubredditIndexHeaderLayoutSubviewsHook(id self, SEL _cmd) {
     ApolloSubredditIndexStyleHeaderView(header, tableView);
 }
 
+// --- The drawer beside the Duo's feed rail --------------------------------
+// It opens beside the Duo's feed rail, which already holds the feed shortcuts
+// and the favorites (ApolloDuoSplitListOmitsRailRows). Those rows and the
+// Favorites header collapse there; the rest of the list is unchanged.
+static char kApolloSubredditRailSectionsKey;
+static char kApolloSubredditHiddenOnRailKey;
+static char kApolloSubredditRailEditingKey;
+// The list whose cell Apollo is building (main thread); see the row height hook.
+static __unsafe_unretained UITableView *sApolloSubredditCellForRowTable;
+
+// Edit brings the favorites back, to reorder or remove them. The list's own
+// editing, which a swipe to delete doesn't set.
+static BOOL ApolloSubredditIndexListIsEditing(UITableView *tableView) {
+    id list = tableView.delegate;
+    return [list isKindOfClass:UIViewController.class] && [(UIViewController *)list isEditing];
+}
+
+// Whether `section` is one the rail lists: Favorites, Multireddits or both,
+// as Show in Sidebar picks. The sections are found by their index glyphs
+// (★ favorites, ○ multireddits; ApolloSubredditIndexGlyphSection) and kept
+// until the sections change in number or the list reloads (the reloadData
+// hook drops them). Multireddits count only while the rail has some: it lists
+// the ones the last working fetch captured, but Apollo fills this section from
+// the account, so after a failed fetch (offline, a 429, or at launch before it
+// lands) they stay here. A capture that changes that reloads the list (%ctor).
+static BOOL ApolloSubredditIndexSectionIsOnRail(UITableView *tableView, NSInteger section) {
+    id<UITableViewDataSource> dataSource = tableView.dataSource;
+    NSInteger sections = [dataSource respondsToSelector:@selector(numberOfSectionsInTableView:)]
+        ? [dataSource numberOfSectionsInTableView:tableView] : 1;
+    NSArray<NSNumber *> *cached = objc_getAssociatedObject(tableView, &kApolloSubredditRailSectionsKey);
+    if (cached.count != 4 || cached[0].integerValue != sections) {
+        cached = @[@(sections), @(ApolloSubredditIndexGlyphSection(tableView, @"★")),
+                   @(ApolloSubredditIndexGlyphSection(tableView, @"○")),
+                   @(ApolloActiveAccountMultiredditCount() > 0)];
+        objc_setAssociatedObject(tableView, &kApolloSubredditRailSectionsKey, cached, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSInteger favorites = cached[1].integerValue, multireddits = cached[2].integerValue;
+    BOOL showsFavorites = sDuoFeedSidebarContent != ApolloDuoFeedSidebarContentMultireddits;
+    BOOL showsMultireddits = sDuoFeedSidebarContent != ApolloDuoFeedSidebarContentFavorites && cached[3].boolValue;
+    return (showsFavorites && section == favorites) || (showsMultireddits && section == multireddits);
+}
+
+static BOOL ApolloSubredditIndexRowIsOnDuoRail(UITableView *tableView, NSIndexPath *indexPath) {
+    if (!ApolloDuoSplitListOmitsRailRows(tableView)) return NO;
+    if (indexPath.section == 0) {
+        // Every feed shortcut the list shows is on the rail (Moderator too,
+        // when the list has its row), so all of them collapse, tiles included;
+        // only once the native rows matched the feeds they should be.
+        NSArray<NSNumber *> *visible = ApolloSubredditIndexVisibleMetaFeedIndexes(tableView);
+        return ApolloSubredditIndexIsMetaFeedRow(indexPath, visible.count) &&
+               ApolloSubredditIndexMetaFeedRowsValidated(tableView, visible);
+    }
+    if (ApolloSubredditIndexListIsEditing(tableView)) return NO;
+    return ApolloSubredditIndexSectionIsOnRail(tableView, indexPath.section);
+}
+
+static BOOL ApolloSubredditIndexHeaderIsOnDuoRail(UITableView *tableView, NSInteger section) {
+    if (!ApolloDuoSplitListOmitsRailRows(tableView) || ApolloSubredditIndexListIsEditing(tableView)) return NO;
+    return ApolloSubredditIndexSectionIsOnRail(tableView, section);
+}
+
+// Hides (or shows again) a view the drawer leaves out, showing only views it
+// hid. The table unhides a cell it dequeues, so hiding is applied every time.
+static void ApolloSubredditIndexSetHiddenOnRail(UIView *view, BOOL hide) {
+    BOOL ours = [objc_getAssociatedObject(view, &kApolloSubredditHiddenOnRailKey) boolValue];
+    if (hide) {
+        if (!view.hidden) view.hidden = YES;
+        if (!ours) objc_setAssociatedObject(view, &kApolloSubredditHiddenOnRailKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (ours) {
+        view.hidden = NO;
+        objc_setAssociatedObject(view, &kApolloSubredditHiddenOnRailKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+// Edit and Done open and close the rail's sections in place, once per change.
+static void ApolloSubredditIndexRefreshRailFavorites(UITableView *tableView, BOOL animated) {
+    BOOL editing = ApolloSubredditIndexListIsEditing(tableView);
+    if ([objc_getAssociatedObject(tableView, &kApolloSubredditRailEditingKey) boolValue] == editing) return;
+    objc_setAssociatedObject(tableView, &kApolloSubredditRailEditingKey, editing ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!ApolloDuoSplitListOmitsRailRows(tableView)) return;
+    NSMutableArray<UIView *> *views = [NSMutableArray array];
+    for (UITableViewCell *cell in tableView.visibleCells) {
+        NSIndexPath *indexPath = [tableView indexPathForCell:cell];
+        if (indexPath && ApolloSubredditIndexSectionIsOnRail(tableView, indexPath.section)) [views addObject:cell];
+    }
+    // Apollo's headers are plain views, which headerViewForSection: doesn't
+    // return; the display hook stamps each with its section.
+    NSHashTable<UIView *> *headers = objc_getAssociatedObject(tableView, &kApolloSubredditVisibleHeadersKey);
+    for (UIView *header in headers) {
+        NSNumber *section = objc_getAssociatedObject(header, &kApolloSubredditHeaderSectionKey);
+        if (header.superview == tableView && section && ApolloSubredditIndexSectionIsOnRail(tableView, section.integerValue)) {
+            [views addObject:header];
+        }
+    }
+    // Rows that open fade in as they grow, so their content never overlaps.
+    for (UIView *view in views) {
+        if (editing) view.alpha = 0;
+        ApolloSubredditIndexSetHiddenOnRail(view, !editing);
+    }
+    void (^update)(void) = ^{ [tableView performBatchUpdates:nil completion:nil]; };
+    if (!animated) {
+        [UIView performWithoutAnimation:update];
+        for (UIView *view in views) view.alpha = 1;
+        return;
+    }
+    update();
+    [UIView animateWithDuration:0.25 delay:0.08 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        for (UIView *view in views) view.alpha = 1;
+    } completion:nil];
+}
+
+static CGFloat ApolloSubredditIndexHeightForHeaderHook(id self, SEL _cmd, UITableView *tableView, NSInteger section) {
+    // Under a custom section order the remap may call in here with Apollo's
+    // native section; the rail sections are visible ones.
+    if (ApolloSubredditIndexHeaderIsOnDuoRail(tableView, ApolloFollowingVisibleSectionForCallout(tableView, section))) return 0.01;
+    if (orig_ApolloRedditListHeightForHeader) return orig_ApolloRedditListHeightForHeader(self, _cmd, tableView, section);
+    return tableView.sectionHeaderHeight;
+}
+
 static void ApolloSubredditIndexWillDisplayHeaderHook(id self, SEL _cmd, UITableView *tableView, UIView *view, NSInteger section) {
     if (orig_ApolloRedditListWillDisplayHeader) {
         orig_ApolloRedditListWillDisplayHeader(self, _cmd, tableView, view, section);
     }
+    ApolloSubredditIndexSetHiddenOnRail(view, ApolloSubredditIndexHeaderIsOnDuoRail(tableView, section));
     // Stamp the section (headers are reused) and drop the cached pinned verdict so the
     // setFrame: hook re-evaluates for the new slot.
     ApolloSubredditIndexTrackHeader(view, tableView);
@@ -2791,9 +3025,18 @@ static void ApolloSubredditIndexWillDisplayCellHook(id self, SEL _cmd, UITableVi
     }
     ApolloSubredditIndexPrepareCellForDisplay(tableView, cell, indexPath);
     ApolloDuoSplitPrepareOverlaySurface(cell);
+    ApolloSubredditIndexSetHiddenOnRail(cell, ApolloSubredditIndexRowIsOnDuoRail(tableView, indexPath));
 }
 
 static CGFloat ApolloSubredditIndexHeightForRowHook(id self, SEL _cmd, UITableView *tableView, NSIndexPath *indexPath) {
+    // While Apollo builds a cell, UIKit asks only to decide whether to track it
+    // from the dequeue, which it does for any height but automatic, and a row
+    // that dequeues twice then throws. Apollo does under an expanded
+    // multireddit (RedditCell, then SubItemCell), so answer as without the
+    // rail there. Layout asks outside it and still gets 0.01. Section 0
+    // dequeues once and keeps its answer, which UIKit also sizes the cell by.
+    if ((indexPath.section == 0 || tableView != sApolloSubredditCellForRowTable) &&
+        ApolloSubredditIndexRowIsOnDuoRail(tableView, indexPath)) return 0.01;
     if (indexPath.section == 0 && indexPath.row < 4) {
         NSArray<NSNumber *> *visibleIndexes = ApolloSubredditIndexVisibleMetaFeedIndexes(tableView);
         if (ApolloSubredditIndexIsMetaFeedRow(indexPath, visibleIndexes.count) &&
@@ -2878,6 +3121,21 @@ static void ApolloSubredditIndexInstallRowHeightHook(void) {
         ApolloSetMethodImplementation(cls, inheritedOrOwnMethod, (IMP)ApolloSubredditIndexHeightForRowHook);
     }
     ApolloLog(@"[SubredditIndex] meta-feed shortcut row-height hook installed added=%d", added);
+}
+
+static void ApolloSubredditIndexInstallHeaderHeightHook(void) {
+    Class cls = ApolloClassRedditListViewController;
+    if (!cls) {
+        ApolloLog(@"[SubredditIndex] header height hook skipped: RedditListViewController missing");
+        return;
+    }
+    SEL selector = @selector(tableView:heightForHeaderInSection:);
+    Method method = class_getInstanceMethod(cls, selector);
+    if (method) orig_ApolloRedditListHeightForHeader = (CGFloat (*)(id, SEL, UITableView *, NSInteger))method_getImplementation(method);
+    const char *types = method ? method_getTypeEncoding(method) : "d@:@q";
+    BOOL added = class_addMethod(cls, selector, (IMP)ApolloSubredditIndexHeightForHeaderHook, types);
+    if (!added && method) ApolloSetMethodImplementation(cls, method, (IMP)ApolloSubredditIndexHeightForHeaderHook);
+    ApolloLog(@"[SubredditIndex] header height hook installed added=%d", added);
 }
 
 static void ApolloSubredditIndexInstallHeaderLayoutHook(void) {
@@ -3026,11 +3284,136 @@ static void ApolloSubredditIndexScheduleGeometryRefresh(UITableView *tableView, 
     });
 }
 
+#pragma mark - Native index (Subreddit List Enhancements off)
+
+// With Subreddit List Enhancements off the Subreddits list keeps UIKit's own
+// section index (UITableViewIndex). It picks a section, and scrolls the list,
+// from touch-down on, so a right-edge forward swipe that starts on it scrolls
+// the list as the finger moves (issue #1695: the swipe can even be revealing
+// the next page while the list keeps jumping between letters).
+//
+// Same rule as the enhanced index's recognizer: hold the section change until
+// the finger has moved past the slop, then decide once. Mostly leftward means a
+// navigation swipe, so the index never moves the list for that touch; anything
+// else scrubs exactly as before; a touch lifted without moving still jumps to
+// its letter. While the navigation controller is in an interactive transition
+// the index never moves the list either. Scoped to the Subreddits list table.
+@interface UITableViewIndex : UIControl
+- (BOOL)_updateSectionForTouch:(UITouch *)touch withEvent:(UIEvent *)event;
+@end
+
+@interface ApolloNativeIndexTouchState : NSObject
+@property (nonatomic) CGPoint startPoint;
+@property (nonatomic) BOOL deciding;
+@property (nonatomic) BOOL yielded;
+@end
+
+@implementation ApolloNativeIndexTouchState
+@end
+
+static char kApolloNativeIndexTouchStateKey;
+
+static UITableView *ApolloNativeIndexSubredditTable(UIView *index) {
+    for (UIView *view = index.superview; view; view = view.superview) {
+        if ([view isKindOfClass:[UITableView class]]) {
+            UITableView *table = (UITableView *)view;
+            return ApolloSubredditIndexEnsureSelectionTable(table) ? table : nil;
+        }
+    }
+    return nil;
+}
+
+// The hooks below defer the index's section change and replay a tap through
+// the private -_updateSectionForTouch:withEvent:. That selector and signature
+// are confirmed in the iOS 26 runtime headers, not on every supported OS, so
+// the group is installed only when this runtime has UITableViewIndex as a
+// UIControl that implements it as -(BOOL)(UITouch *, UIEvent *). Otherwise the
+// native index keeps UIKit's behaviour untouched.
+static BOOL ApolloNativeIndexHooksAreCompatible(Class indexClass) {
+    if (!indexClass || ![indexClass isSubclassOfClass:[UIControl class]]) return NO;
+    Method method = class_getInstanceMethod(indexClass, @selector(_updateSectionForTouch:withEvent:));
+    if (!method || method_getNumberOfArguments(method) != 4) return NO;
+    char returnType[8] = {0}, touchType[8] = {0}, eventType[8] = {0};
+    method_getReturnType(method, returnType, sizeof(returnType));
+    method_getArgumentType(method, 2, touchType, sizeof(touchType));
+    method_getArgumentType(method, 3, eventType, sizeof(eventType));
+    BOOL returnsBool = strcmp(returnType, "B") == 0 || strcmp(returnType, "c") == 0;
+    return returnsBool && strcmp(touchType, "@") == 0 && strcmp(eventType, "@") == 0;
+}
+
+%group ApolloNativeIndexHooks
+
+%hook UITableViewIndex
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    ApolloNativeIndexTouchState *state = nil;
+    if (touches.count == 1 && ApolloNativeIndexSubredditTable((UIView *)self)) {
+        state = [ApolloNativeIndexTouchState new];
+        state.startPoint = [touches.anyObject locationInView:(UIView *)self];
+        state.deciding = YES;
+    }
+    objc_setAssociatedObject(self, &kApolloNativeIndexTouchStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    ApolloNativeIndexTouchState *state = objc_getAssociatedObject(self, &kApolloNativeIndexTouchStateKey);
+    if (state && state.deciding) {
+        CGPoint point = [touches.anyObject locationInView:(UIView *)self];
+        CGFloat dx = point.x - state.startPoint.x;
+        CGFloat dy = point.y - state.startPoint.y;
+        if (hypot(dx, dy) >= ApolloSubredditIndexScrubSlop) {
+            state.deciding = NO;
+            if (dx < 0.0 && fabs(dx) > fabs(dy) * 1.5) {
+                state.yielded = YES;
+                ApolloLog(@"[SubredditIndex] native index yields to a horizontal swipe (dx %.0f, dy %.0f)", dx, dy);
+            }
+        }
+    }
+    if (state && !state.yielded && ApolloSubredditIndexNavigationTransitionIsInteractive((UIView *)self)) {
+        state.deciding = NO;
+        state.yielded = YES;
+        ApolloLog(@"[SubredditIndex] native index stops: navigation transition is interactive");
+    }
+    %orig;
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    ApolloNativeIndexTouchState *state = objc_getAssociatedObject(self, &kApolloNativeIndexTouchStateKey);
+    if (state && state.deciding && !state.yielded) {
+        // A touch that never moved past the slop is a tap: jump to its letter.
+        // _updateSectionForTouch: only moves the index's selection; its caller
+        // sends the value-changed action the table scrolls on.
+        state.deciding = NO;
+        if ([(UITableViewIndex *)self _updateSectionForTouch:touches.anyObject withEvent:event]) {
+            [(UIControl *)self sendActionsForControlEvents:UIControlEventValueChanged];
+        }
+    }
+    %orig;
+    objc_setAssociatedObject(self, &kApolloNativeIndexTouchStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    objc_setAssociatedObject(self, &kApolloNativeIndexTouchStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
+}
+
+- (BOOL)_updateSectionForTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    ApolloNativeIndexTouchState *state = objc_getAssociatedObject(self, &kApolloNativeIndexTouchStateKey);
+    if (state && (state.deciding || state.yielded)) return NO;
+    return %orig;
+}
+
+%end
+
+%end
+
 %hook UITableView
 
 - (void)setEditing:(BOOL)editing animated:(BOOL)animated {
     %orig;
     if (![sApolloSubredditKnownTables containsObject:(UITableView *)self]) return;
+    ApolloSubredditIndexRefreshRailFavorites((UITableView *)self, animated);
     UITableViewCell *firstCell = [(UITableView *)self cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
     ApolloMetaFeedShortcutsView *shortcutsView = objc_getAssociatedObject(firstCell, &kApolloMetaFeedShortcutsViewKey);
     [shortcutsView apollo_updateEditingStateAnimated:animated];
@@ -3057,6 +3440,10 @@ static void ApolloSubredditIndexScheduleGeometryRefresh(UITableView *tableView, 
         // Refresh the actual Apollo headers; UIKit's headerViewForSection:
         // does not return its plain RecreatedTableSectionHeaderView instances.
         for (UIView *header in ApolloSubredditIndexHeadersForTable(table)) {
+            // A hidden header shows nothing; it is styled again when displayed.
+            // Beside the Duo's feed rail the list keeps UIKit's own spare
+            // headers around hidden, and UIKit asserts when their color is set.
+            if (header.hidden) continue;
             if (objc_getAssociatedObject(header, &kApolloSubredditHeaderSectionKey)) {
                 ApolloSubredditIndexApplyHeaderSurfaceForPinnedState(header, table,
                     ApolloSubredditIndexHeaderIsPinned(header, table));
@@ -3066,14 +3453,33 @@ static void ApolloSubredditIndexScheduleGeometryRefresh(UITableView *tableView, 
 }
 
 - (void)reloadData {
+    // Sections may have changed without changing in number.
+    if (objc_getAssociatedObject(self, &kApolloSubredditRailSectionsKey)) {
+        objc_setAssociatedObject(self, &kApolloSubredditRailSectionsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     %orig;
     ApolloSubredditIndexInstallOrUpdate((UITableView *)self);
     ApolloSubredditIndexApplyNativeIndexAccent((UITableView *)self);
+    if ([sApolloSubredditKnownTables containsObject:(UITableView *)self]) {
+        ApolloDuoSplitSubredditListDidReload((UITableView *)self);
+    }
 }
 
 - (void)deleteRowsAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths withRowAnimation:(UITableViewRowAnimation)animation {
     NSArray<NSIndexPath *> *correctedIndexPaths = ApolloSubredditIndexCorrectedFavoriteDeleteIndexPaths((UITableView *)self, indexPaths);
     %orig(correctedIndexPaths, animation);
+}
+
+// Apollo darkens its section index while a row is swiped and puts a 20% dark
+// background back 0.6s after the swipe ends. The overlay replaces that index,
+// so keep it clear (ApolloSubredditIndexHideNativeIndex), or it shows as a
+// dark strip down the list until the next layout.
+- (void)setSectionIndexBackgroundColor:(UIColor *)color {
+    if (color && ApolloSubredditEnhancementsEnabled()
+        && [objc_getAssociatedObject(self, &kApolloSubredditIndexTableKey) boolValue]) {
+        color = UIColor.clearColor;
+    }
+    %orig(color);
 }
 
 %end
@@ -3246,6 +3652,9 @@ static BOOL ApolloSubredditIndexRecordMetaFeedCell(UITableView *tableView,
 static void ApolloSubredditIndexRestoreMetaFeedCell(UITableViewCell *cell) {
     if (!cell) return;
     cell.hidden = NO;
+    // Every hide is applied again from here (the docks below, the Duo drawer
+    // on display), so an earlier drawer mark must not unhide a docked row.
+    objc_setAssociatedObject(cell, &kApolloSubredditHiddenOnRailKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     ApolloMetaFeedShortcutsView *shortcutsView = objc_getAssociatedObject(cell, &kApolloMetaFeedShortcutsViewKey);
     [shortcutsView removeFromSuperview];
@@ -3537,7 +3946,14 @@ static void ApolloSubredditIndexRefreshHeadersForController(UIViewController *co
     UITableViewCell *recovery = ApolloMetaFeedRecoverStaleRow((id<UITableViewDataSource>)self,
                                                             tableView, indexPath);
     if (recovery) return recovery;
-    UITableViewCell *cell = %orig;
+    __unsafe_unretained UITableView *outerTable = sApolloSubredditCellForRowTable;
+    sApolloSubredditCellForRowTable = tableView;
+    UITableViewCell *cell = nil;
+    @try {
+        cell = %orig;
+    } @finally {
+        sApolloSubredditCellForRowTable = outerTable;
+    }
     if (tableView) {
         if (!sApolloSubredditKnownTables) sApolloSubredditKnownTables = [NSHashTable weakObjectsHashTable];
         [sApolloSubredditKnownTables addObject:tableView];
@@ -3875,6 +4291,7 @@ void ApolloSubredditIndexDebugDescribeTables(void) {
     ApolloSubredditIndexInstallHeaderHook();
     ApolloSubredditIndexInstallCellDisplayHook();
     ApolloSubredditIndexInstallRowHeightHook();
+    ApolloSubredditIndexInstallHeaderHeightHook();
     ApolloSubredditIndexInstallHeaderLayoutHook();
     ApolloSubredditIndexInstallHeaderSetFrameHook();
     [[NSNotificationCenter defaultCenter] addObserverForName:ApolloModernSubredditDividersChangedNotification
@@ -3886,6 +4303,18 @@ void ApolloSubredditIndexDebugDescribeTables(void) {
                   ApolloSubredditEnhancementsEnabled(),
                   sModernSubredditDividers,
                   (unsigned long)sApolloSubredditKnownTables.allObjects.count);
+    }];
+    // The rail's multireddits arrived or went: the drawer beside it shows its
+    // Multireddits section again, or hides it (ApolloSubredditIndexSectionIsOnRail).
+    [[NSNotificationCenter defaultCenter] addObserverForName:ApolloMultiredditsCapturedNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(__unused NSNotification *notification) {
+        BOOL listed = ApolloActiveAccountMultiredditCount() > 0;
+        for (UITableView *tableView in sApolloSubredditKnownTables.allObjects) {
+            NSArray<NSNumber *> *cached = objc_getAssociatedObject(tableView, &kApolloSubredditRailSectionsKey);
+            if (cached.count == 4 && cached[3].boolValue != listed) [tableView reloadData];
+        }
     }];
     [[NSNotificationCenter defaultCenter] addObserverForName:ApolloHideSubredditListDescriptionsChangedNotification
                                                       object:nil
@@ -3919,4 +4348,15 @@ void ApolloSubredditIndexDebugDescribeTables(void) {
                   UIApplication.sharedApplication.preferredContentSizeCategory);
     }];
     ApolloLog(@"[SubredditIndex] polish active modernDividers=%d", sModernSubredditDividers);
+
+    // Hooks install after the setup above, as the generated ungrouped
+    // initializer did before the native-index hooks became a guarded group.
+    %init;
+    Class nativeIndexClass = objc_getClass("UITableViewIndex");
+    if (ApolloNativeIndexHooksAreCompatible(nativeIndexClass)) {
+        %init(ApolloNativeIndexHooks, UITableViewIndex = nativeIndexClass);
+    } else {
+        ApolloLog(@"[SubredditIndex] native index hooks skipped: UITableViewIndex or "
+                  @"-_updateSectionForTouch:withEvent: missing or incompatible");
+    }
 }

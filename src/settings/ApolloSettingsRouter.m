@@ -1,5 +1,7 @@
 #import "ApolloSettingsShortcutsViewController.h"
 #import "ApolloSettingsRouter.h"
+#import "ApolloSettingsForm.h"
+#import "ApolloSettingsSearch.h"
 #import "settings/ApolloSetupAssistant.h"
 #import "ApolloSiriSettingsViewController.h"
 
@@ -20,8 +22,10 @@
 #import "settings/CustomAPIViewController.h"
 #import "crash/ApolloCrashReportsViewController.h"
 #import "settings/ApolloKeylessRouteStatusViewController.h"
+#import "settings/ApolloHoustonSettingsViewController.h"
 #import "settings/InfoRowSettingsViewController.h"
 #import "settings/InlineMediaSettingsViewController.h"
+#import "settings/ApolloRedditTrackingViewController.h"
 #import "settings/SavedCategoriesViewController.h"
 #import "settings/ApolloSubredditLayoutViewController.h"
 #import "settings/ApolloSubredditSectionsViewController.h"
@@ -87,6 +91,9 @@ static void ApolloSettingsRouterEnsureRegistry(void) {
         add(@"profile-layout", @"Profile Layout", @"Apollo Reborn → Features → User Profiles", ApolloSettingsInsetGrouped([ApolloProfileLayoutViewController class]));
         add(@"settings-shortcuts", @"Settings Shortcuts", @"Apollo Reborn → Interface → Tab Bar", ApolloSettingsInsetGrouped([ApolloSettingsShortcutsViewController class]));
         add(@"interface", @"Interface", @"Apollo Reborn → Features", ApolloSettingsInsetGrouped([ApolloInterfaceSettingsViewController class]));
+        if (ApolloDeviceIsDuo() && IsLiquidGlass()) {
+            add(@"iphone-duo", @"iPhone Duo", @"Apollo Reborn → Features", ApolloSettingsInsetGrouped([ApolloDuoSettingsViewController class]));
+        }
         add(@"action-menus", @"Customize Action Menus", @"Apollo Reborn → Features → Interface", ApolloSettingsInsetGrouped([ApolloActionMenuSettingsViewController class]));
         // One route per menu editor (settings search indexes a screen per route,
         // so each menu's items stay searchable and open in the right editor).
@@ -112,7 +119,9 @@ static void ApolloSettingsRouterEnsureRegistry(void) {
             return [[ApolloLinkCompanionViewController alloc] init]; // hero page, not a table
         });
         add(@"crash-reports", @"Crash Reports", @"Apollo Reborn → Privacy", ApolloSettingsInsetGrouped([ApolloCrashReportsViewController class]));
+        add(@"reddit-tracking", @"Reddit Tracking", @"Apollo Reborn → Privacy", ApolloSettingsInsetGrouped([ApolloRedditTrackingViewController class]));
         add(@"keyless-route-status", @"Routes", @"Apollo Reborn → Accounts & API Keys", ApolloSettingsInsetGrouped([ApolloKeylessRouteStatusViewController class]));
+        add(@"graphql", @"GraphQL (Beta)", @"Apollo Reborn → Accounts & API Keys → Routes", ApolloSettingsInsetGrouped([ApolloHoustonSettingsViewController class]));
         add(@"theme-manager", @"Theme Manager", @"Appearance", ^UIViewController *{
             return [[ApolloThemeManagerViewController alloc] init]; // default init = hub/list mode
         });
@@ -161,6 +170,10 @@ UIViewController *ApolloSettingsRouteInstantiate(NSString *routeId) {
     return builder ? builder() : nil;
 }
 
+// The screen the last route pushed, for ApolloSettingsRouteOpenAtRow: a
+// container (the Duo's split host) can stand on top of the stack instead.
+static __weak UIViewController *sApolloSettingsRouteLastScreen;
+
 BOOL ApolloSettingsRouteOpenNowInScene(NSString *routeId, UIWindowScene *scene) {
     ApolloSettingsRouterEnsureRegistry();
     ApolloSettingsRouteBuilder builder = [routeId isKindOfClass:[NSString class]] ? sRouteBuilders[routeId.lowercaseString] : nil;
@@ -192,7 +205,9 @@ BOOL ApolloSettingsRouteOpenNowInScene(NSString *routeId, UIWindowScene *scene) 
     if ([routeId.lowercaseString isEqualToString:@"setup-assistant"]) {
         ApolloSetupAssistantPresentFrom(nav);
     } else {
-        [nav pushViewController:builder() animated:YES];
+        UIViewController *screen = builder();
+        sApolloSettingsRouteLastScreen = screen;
+        [nav pushViewController:screen animated:YES];
     }
     ApolloLog(@"[SettingsRouter] Opened route '%@'", routeId);
     return YES;
@@ -220,5 +235,45 @@ void ApolloSettingsRouteOpen(NSString *routeId) {
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         ApolloSettingsRouteOpenWithRetry(routeId, 0);
+    });
+}
+
+// The pushed screen's table may still be loading: retry briefly.
+static void ApolloSettingsRouteFlashRow(NSString *rowID, NSUInteger attempt) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *top = sApolloSettingsRouteLastScreen;
+        ApolloSettingsFormViewController *form = [top isKindOfClass:ApolloSettingsFormViewController.class] ? (ApolloSettingsFormViewController *)top : nil;
+        NSIndexPath *path = form.tableView.window ? [form indexPathForRowID:rowID] : nil;
+        if (path) {
+            ApolloSettingsSearchFlashRow(form.tableView, path);
+        } else if (attempt < 4) {
+            ApolloSettingsRouteFlashRow(rowID, attempt + 1);
+        } else {
+            ApolloLog(@"[SettingsRouter] row '%@' not found on %@", rowID, top);
+        }
+    });
+}
+
+static void ApolloSettingsRouteOpenAtRowWithRetry(NSString *routeId, NSString *rowID, NSUInteger attempt) {
+    if (ApolloSettingsRouteOpenNow(routeId)) {
+        if (rowID.length) ApolloSettingsRouteFlashRow(rowID, 0);
+        return;
+    }
+    if (attempt >= 8) {
+        ApolloLog(@"[SettingsRouter] Gave up opening route '%@'", routeId);
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ApolloSettingsRouteOpenAtRowWithRetry(routeId, rowID, attempt + 1);
+    });
+}
+
+void ApolloSettingsRouteOpenAtRow(NSString *routeId, NSString *rowID) {
+    if (!ApolloSettingsRouteExists(routeId)) {
+        ApolloLog(@"[SettingsRouter] Unknown route '%@'", routeId);
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ApolloSettingsRouteOpenAtRowWithRetry(routeId, rowID, 0);
     });
 }
